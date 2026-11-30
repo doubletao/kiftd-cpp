@@ -38,7 +38,7 @@
           :ref="el => setSlot(n, el)"
           :style="{ minHeight: slotHeight + 'px' }"
         >
-          <canvas :ref="el => setCanvas(n, el)"></canvas>
+          <canvas v-if="canvasPages.has(n)" :ref="el => setCanvas(n, el)"></canvas>
         </div>
       </div>
 
@@ -137,6 +137,10 @@ const pageRef = ref<HTMLElement | null>(null)
 const singleCanvasRef = ref<HTMLCanvasElement | null>(null)
 const slotEls = new Map<number, HTMLElement>()
 const canvasEls = new Map<number, HTMLCanvasElement>()
+// Scroll mode: pages allowed to own a <canvas>. Slots exist for all pages,
+// but canvases are created only near the viewport — an 8000-page PDF would
+// otherwise allocate ~8000 default 300x150 bitmaps (~1.5GB) and freeze phones.
+const canvasPages = ref(new Set<number>())
 
 const slotHeight = computed(() => Math.floor(baseH.value * scale.value))
 
@@ -272,6 +276,7 @@ async function enterMode() {
   // Cancel pending renders from previous mode
   pageTasks.forEach(t => { try { t.cancel() } catch { /* noop */ } })
   pageTasks.clear()
+  canvasPages.value.clear()
   if (singleTask) { try { singleTask.cancel() } catch { /* noop */ } singleTask = null }
   if (mode.value === 'page') {
     await nextTick()
@@ -379,8 +384,13 @@ async function renderSingle() {
 
 async function renderPage(n: number) {
   const doc = pdfDoc.value
+  if (!doc || mode.value !== 'scroll') return
+
+  // Canvas may not exist yet (created on demand via v-if) — mount it first
+  if (!canvasPages.value.has(n)) canvasPages.value.add(n)
+  await nextTick()
   const canvas = canvasEls.get(n)
-  if (!doc || !canvas || mode.value !== 'scroll') return
+  if (!canvas || mode.value !== 'scroll') return
   if (pageTasks.has(n)) return // already rendering
 
   try {
@@ -432,6 +442,9 @@ function setupObserver() {
           void renderPage(n)
         } else {
           visibleRatios.delete(n)
+          // Drop the canvas once the slot is far off-screen (rootMargin 500px)
+          // to release its bitmap memory
+          canvasPages.value.delete(n)
         }
       }
       // Track most visible page as current
@@ -559,6 +572,7 @@ async function loadPdf(initialPage: number) {
   pageTasks.clear()
   slotEls.clear()
   canvasEls.clear()
+  canvasPages.value.clear()
 
   try {
     const doc = await pdfjs.getDocument({
@@ -583,24 +597,34 @@ async function loadPdf(initialPage: number) {
     const v1 = p1.getViewport({ scale: 1 })
     baseW.value = v1.width
     baseH.value = v1.height
+  } catch (e: any) {
+    console.error('PDF load failed:', e)
+    loadError.value = 'Failed to load PDF' + (e?.message ? `: ${e.message}` : '')
+    loading.value = false
+    return
+  }
 
-    // Apply fit mode or default scale
-    await nextTick()
+  // The reader containers are v-else-if'd on `loading` — flip the flag and
+  // wait a tick BEFORE the first render, otherwise singleCanvasRef/scrollRef
+  // are still null, renderSingle() silently no-ops and the user is left with
+  // a blank default-sized canvas.
+  loading.value = false
+  await nextTick()
+  try {
     if (fitMode.value !== 'none') {
       fitTo(fitMode.value)
-    } else if (mode.value === 'page') {
+    }
+    if (mode.value === 'page') {
       await renderSingle()
     } else {
       setupObserver()
       await renderWindow(currentPage.value)
+      // Restore scroll position to current page
       const slot = slotEls.get(currentPage.value)
       if (slot && scrollRef.value) scrollRef.value.scrollTop = slot.offsetTop - 8
     }
   } catch (e: any) {
-    console.error('PDF load failed:', e)
-    loadError.value = 'Failed to load PDF' + (e?.message ? `: ${e.message}` : '')
-  } finally {
-    loading.value = false
+    console.error('First render failed:', e)
   }
 }
 
