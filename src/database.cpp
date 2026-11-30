@@ -92,7 +92,7 @@ bool Database::init_schema() {
         CREATE INDEX IF NOT EXISTS idx_folders_parent ON folders(parent_id);
         CREATE INDEX IF NOT EXISTS idx_files_folder ON files(folder_id);
         CREATE INDEX IF NOT EXISTS idx_shares_file ON shares(file_id);
-    )") && init_play_history_schema();
+    )") && init_play_history_schema() && init_read_history_schema();
 }
 
 // --- Users ---
@@ -715,6 +715,120 @@ bool Database::delete_all_play_history_in_folder(const std::string& folder_id) {
         delete_all_play_history_in_folder(sf.id);
     }
     return true;
+}
+
+// --- Read History (PDF) ---
+
+bool Database::init_read_history_schema() {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    return exec(R"(
+        CREATE TABLE IF NOT EXISTS read_history (
+            folder_id   TEXT NOT NULL,
+            file_id     TEXT NOT NULL,
+            page        INTEGER NOT NULL DEFAULT 1,
+            total_pages INTEGER NOT NULL DEFAULT 0,
+            updated_at  TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+            PRIMARY KEY (folder_id)
+        );
+    )");
+}
+
+bool Database::upsert_read_history(const std::string& folder_id, const std::string& file_id, int page, int total_pages) {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    auto stmt = prepare(
+        "INSERT INTO read_history (folder_id, file_id, page, total_pages, updated_at) "
+        "VALUES (?, ?, ?, ?, datetime('now','localtime')) "
+        "ON CONFLICT(folder_id) DO UPDATE SET file_id = excluded.file_id, "
+        "page = excluded.page, total_pages = excluded.total_pages, updated_at = excluded.updated_at");
+    if (!stmt) return false;
+    sqlite3_bind_text(stmt, 1, folder_id.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 2, file_id.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_int(stmt, 3, page);
+    sqlite3_bind_int(stmt, 4, total_pages);
+    bool ok = sqlite3_step(stmt) == SQLITE_DONE;
+    sqlite3_finalize(stmt);
+    return ok;
+}
+
+std::vector<ReadHistoryRecord> Database::get_all_read_history() {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    std::vector<ReadHistoryRecord> result;
+    auto stmt = prepare("SELECT folder_id, file_id, page, total_pages, updated_at FROM read_history ORDER BY updated_at DESC");
+    if (!stmt) return result;
+    while (sqlite3_step(stmt) == SQLITE_ROW) {
+        ReadHistoryRecord r;
+        r.folder_id = safe_column_text(stmt, 0);
+        r.file_id = safe_column_text(stmt, 1);
+        r.page = sqlite3_column_int(stmt, 2);
+        r.total_pages = sqlite3_column_int(stmt, 3);
+        r.updated_at = safe_column_text(stmt, 4);
+        result.push_back(std::move(r));
+    }
+    sqlite3_finalize(stmt);
+    return result;
+}
+
+std::vector<ReadHistoryRecord> Database::get_read_history_with_names(std::vector<std::pair<std::string, std::string>>& names) {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    std::vector<ReadHistoryRecord> result;
+    auto stmt = prepare(
+        "SELECT rh.folder_id, rh.file_id, rh.page, rh.total_pages, rh.updated_at, "
+        "COALESCE(f.name, rh.folder_id) as folder_name, "
+        "COALESCE(fi.name, rh.file_id) as file_name "
+        "FROM read_history rh "
+        "LEFT JOIN folders f ON rh.folder_id = f.id "
+        "LEFT JOIN files fi ON rh.file_id = fi.id "
+        "ORDER BY rh.updated_at DESC");
+    if (!stmt) return result;
+    names.clear();
+    while (sqlite3_step(stmt) == SQLITE_ROW) {
+        ReadHistoryRecord r;
+        r.folder_id = safe_column_text(stmt, 0);
+        r.file_id = safe_column_text(stmt, 1);
+        r.page = sqlite3_column_int(stmt, 2);
+        r.total_pages = sqlite3_column_int(stmt, 3);
+        r.updated_at = safe_column_text(stmt, 4);
+
+        auto folder_name = sqlite3_column_text(stmt, 5);
+        auto file_name = sqlite3_column_text(stmt, 6);
+        names.emplace_back(
+            folder_name ? reinterpret_cast<const char*>(folder_name) : r.folder_id,
+            file_name ? reinterpret_cast<const char*>(file_name) : r.file_id
+        );
+
+        result.push_back(std::move(r));
+    }
+    sqlite3_finalize(stmt);
+    return result;
+}
+
+bool Database::delete_read_history(const std::string& folder_id) {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    auto stmt = prepare("DELETE FROM read_history WHERE folder_id = ?");
+    if (!stmt) return false;
+    sqlite3_bind_text(stmt, 1, folder_id.c_str(), -1, SQLITE_TRANSIENT);
+    bool ok = sqlite3_step(stmt) == SQLITE_DONE;
+    sqlite3_finalize(stmt);
+    return ok;
+}
+
+bool Database::delete_all_read_history_in_folder(const std::string& folder_id) {
+    delete_read_history(folder_id);
+    auto sub = get_subfolders(folder_id);
+    for (auto& sf : sub) {
+        delete_all_read_history_in_folder(sf.id);
+    }
+    return true;
+}
+
+bool Database::delete_read_history_by_file(const std::string& file_id) {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    auto stmt = prepare("DELETE FROM read_history WHERE file_id = ?");
+    if (!stmt) return false;
+    sqlite3_bind_text(stmt, 1, file_id.c_str(), -1, SQLITE_TRANSIENT);
+    bool ok = sqlite3_step(stmt) == SQLITE_DONE;
+    sqlite3_finalize(stmt);
+    return ok;
 }
 
 } // namespace kiftd

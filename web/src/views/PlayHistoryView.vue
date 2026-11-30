@@ -15,7 +15,7 @@
 
     <div class="content">
       <div class="page-header">
-        <h2>Play History</h2>
+        <h2>History</h2>
         <button class="btn" @click="loadHistory">Refresh</button>
       </div>
 
@@ -25,6 +25,7 @@
         <thead>
           <tr>
             <th style="width:40px">#</th>
+            <th>Type</th>
             <th>Folder</th>
             <th>Last Played</th>
             <th>Progress</th>
@@ -33,26 +34,34 @@
           </tr>
         </thead>
         <tbody>
-          <tr v-for="(rec, index) in records" :key="rec.folder_id">
+          <tr v-for="(rec, index) in records" :key="rec.type + ':' + rec.folder_id">
             <td class="idx">{{ index + 1 }}</td>
+            <td>
+              <span class="type-badge" :class="rec.type">{{ rec.type === 'video' ? 'Video' : 'PDF' }}</span>
+            </td>
             <td>{{ rec.folder_name }}</td>
             <td>{{ rec.file_name }}</td>
             <td>
-              <div class="progress-bar">
-                <div class="progress-fill" :style="{ width: getPercent(rec) + '%' }"></div>
-                <span class="progress-text">{{ formatTime(rec.position) }} / {{ formatTime(rec.duration) }}</span>
-              </div>
+              <template v-if="rec.type === 'video'">
+                <div class="progress-bar">
+                  <div class="progress-fill" :style="{ width: getPercent(rec) + '%' }"></div>
+                  <span class="progress-text">{{ formatTime(rec.position) }} / {{ formatTime(rec.duration) }}</span>
+                </div>
+              </template>
+              <template v-else>
+                <span class="page-progress">第 {{ rec.page }} 页<template v-if="rec.total_pages"> / 共 {{ rec.total_pages }} 页</template></span>
+              </template>
             </td>
             <td class="time">{{ rec.updated_at }}</td>
             <td class="actions-cell">
               <button class="btn-sm btn-play" @click="resume(rec)">Resume</button>
-              <button class="btn-sm btn-danger" @click="remove(rec.folder_id)">Delete</button>
+              <button class="btn-sm btn-danger" @click="remove(rec)">Delete</button>
             </td>
           </tr>
         </tbody>
       </table>
 
-      <div v-else class="empty">No play history</div>
+      <div v-else class="empty">No history</div>
     </div>
   </div>
 </template>
@@ -61,12 +70,13 @@
 import { ref, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { useUserStore } from '../stores/user'
-import { getPlayHistory, deletePlayHistory } from '../api'
+import { getPlayHistory, deletePlayHistory, getReadHistory, deleteReadHistory } from '../api'
 
 const router = useRouter()
 const userStore = useUserStore()
 
-interface HistoryRecord {
+interface VideoHistoryRecord {
+  type: 'video'
   folder_id: string
   folder_name: string
   file_id: string
@@ -76,13 +86,32 @@ interface HistoryRecord {
   updated_at: string
 }
 
+interface PdfHistoryRecord {
+  type: 'pdf'
+  folder_id: string
+  folder_name: string
+  file_id: string
+  file_name: string
+  page: number
+  total_pages: number
+  updated_at: string
+}
+
+type HistoryRecord = VideoHistoryRecord | PdfHistoryRecord
+
 const loading = ref(true)
 const records = ref<HistoryRecord[]>([])
 
 async function loadHistory() {
   try {
-    const res = await getPlayHistory()
-    records.value = res.data
+    const [videoRes, pdfRes] = await Promise.allSettled([getPlayHistory(), getReadHistory()])
+    const videoRecords: HistoryRecord[] =
+      videoRes.status === 'fulfilled' ? videoRes.value.data.map((r: any) => ({ ...r, type: 'video' as const })) : []
+    const pdfRecords: HistoryRecord[] =
+      pdfRes.status === 'fulfilled' ? pdfRes.value.data.map((r: any) => ({ ...r, type: 'pdf' as const })) : []
+    records.value = [...videoRecords, ...pdfRecords].sort((a, b) =>
+      (b.updated_at || '').localeCompare(a.updated_at || '')
+    )
   } catch {
     // ignore
   } finally {
@@ -90,7 +119,7 @@ async function loadHistory() {
   }
 }
 
-function getPercent(rec: HistoryRecord): number {
+function getPercent(rec: VideoHistoryRecord): number {
   if (!rec.duration || rec.duration <= 0) return 0
   return Math.min(100, Math.round((rec.position / rec.duration) * 100))
 }
@@ -105,15 +134,21 @@ function formatTime(seconds: number): string {
 }
 
 function resume(rec: HistoryRecord) {
-  const t = rec.position > 0 ? `?t=${Math.floor(rec.position)}` : ''
-  router.push(`/play/${rec.folder_id}/${rec.file_id}${t}`)
+  if (rec.type === 'video') {
+    const t = rec.position > 0 ? `?t=${Math.floor(rec.position)}` : ''
+    router.push(`/play/${rec.folder_id}/${rec.file_id}${t}`)
+  } else {
+    const p = rec.page > 1 ? `?page=${rec.page}` : ''
+    router.push(`/read/${rec.folder_id}/${rec.file_id}${p}`)
+  }
 }
 
-async function remove(folderId: string) {
-  if (!confirm('Delete this play history record?')) return
+async function remove(rec: HistoryRecord) {
+  if (!confirm('Delete this history record?')) return
   try {
-    await deletePlayHistory(folderId)
-    records.value = records.value.filter(r => r.folder_id !== folderId)
+    if (rec.type === 'video') await deletePlayHistory(rec.folder_id)
+    else await deleteReadHistory(rec.folder_id)
+    records.value = records.value.filter(r => !(r.type === rec.type && r.folder_id === rec.folder_id))
   } catch (e: any) {
     alert(e.response?.data?.error || 'Delete failed')
   }
@@ -227,6 +262,16 @@ onMounted(async () => {
 .history-table tr:hover { background: #f8f9ff; }
 .idx { color: #999; }
 .time { font-size: 0.8rem; color: #888; }
+.type-badge {
+  display: inline-block;
+  padding: 0.15rem 0.5rem;
+  border-radius: 10px;
+  font-size: 0.72rem;
+  font-weight: 600;
+}
+.type-badge.video { background: #e8f0fe; color: #1a73e8; }
+.type-badge.pdf { background: #fde8e8; color: #c0392b; }
+.page-progress { font-size: 0.85rem; color: #555; }
 .progress-bar {
   position: relative;
   width: 160px;

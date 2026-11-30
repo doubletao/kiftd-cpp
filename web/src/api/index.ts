@@ -41,7 +41,8 @@ export async function changePassword(oldPassword: string, newPassword: string) {
 export const deleteMyAccount = () => api.delete('/users/me')
 
 // Folders
-export const getFolder = (id: string) => api.get(`/folders/${id}`)
+export const getFolder = (id: string, pageSize?: number) =>
+  api.get(`/folders/${id}`, { params: pageSize ? { page_size: pageSize } : undefined })
 
 export const createFolder = (name: string, parentId: string) =>
   api.post('/folders', { name, parent_id: parentId })
@@ -120,3 +121,11 @@ export const updatePlayHistory = (folderId: string, fileId: string, position: nu
   })
 
 export const deletePlayHistory = (folderId: string) => api.delete(`/play-history/${folderId}`)
+
+// Read History (PDF)
+export const getReadHistory = () => api.get('/read-history')
+
+export const updateReadHistory = (folderId: string, fileId: string, page: number, totalPages: number) =>
+  api.put('/read-history', { folder_id: folderId, file_id: fileId, page, total_pages: totalPages })
+
+export const deleteReadHistory = (folderId: string) => api.delete(`/read-history/${folderId}`)

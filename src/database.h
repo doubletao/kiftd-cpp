@@ -55,6 +55,14 @@ struct PlayHistoryRecord {
     std::string external_subtitle_path;
 };
 
+struct ReadHistoryRecord {
+    std::string folder_id;
+    std::string file_id;
+    int page = 1;
+    int total_pages = 0;
+    std::string updated_at;
+};
+
 class Database {
 public:
     Database();
@@ -111,6 +119,15 @@ public:
     std::vector<PlayHistoryRecord> get_play_history_with_names(std::vector<std::pair<std::string, std::string>>& names);
     bool delete_play_history(const std::string& folder_id);
     bool delete_all_play_history_in_folder(const std::string& folder_id);
+
+    // Read History (PDF)
+    bool init_read_history_schema();
+    bool upsert_read_history(const std::string& folder_id, const std::string& file_id, int page, int total_pages);
+    std::vector<ReadHistoryRecord> get_all_read_history();
+    std::vector<ReadHistoryRecord> get_read_history_with_names(std::vector<std::pair<std::string, std::string>>& names);
+    bool delete_read_history(const std::string& folder_id);
+    bool delete_all_read_history_in_folder(const std::string& folder_id);
+    bool delete_read_history_by_file(const std::string& file_id);
 
 private:
     sqlite3* db_ = nullptr;

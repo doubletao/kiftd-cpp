@@ -168,8 +168,9 @@ void register_folder_routes(crow::SimpleApp& app, Database& db, FileStore& store
         auto disk_names = db.get_all_disk_names_in_folder(folder_id);
         auto file_ids = db.get_all_file_ids_in_folder(folder_id);
 
-        // Remove play history before delete_folder (needs subfolder records to exist)
+        // Remove play/read history before delete_folder (needs subfolder records to exist)
         db.delete_all_play_history_in_folder(folder_id);
+        db.delete_all_read_history_in_folder(folder_id);
 
         if (!db.delete_folder(folder_id)) {
             return crow::response(500, R"({"error":"delete failed"})");

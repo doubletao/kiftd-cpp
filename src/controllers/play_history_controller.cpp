@@ -90,6 +90,73 @@ void register_play_history_routes(crow::SimpleApp& app, Database& db, const Conf
 
         return crow::response(200, R"({"ok":true})");
     });
+
+    // GET /api/read-history
+    CROW_ROUTE(app, "/api/read-history")
+        .methods("GET"_method)
+    ([&db, &secret_key](const crow::request& req) {
+        std::string user = get_user(req, secret_key);
+        if (user.empty()) return crow::response(401, R"({"error":"not logged in"})");
+
+        std::vector<std::pair<std::string, std::string>> names;
+        auto records = db.get_read_history_with_names(names);
+        nlohmann::json arr = nlohmann::json::array();
+        for (size_t i = 0; i < records.size(); ++i) {
+            auto& r = records[i];
+            nlohmann::json j;
+            j["folder_id"] = r.folder_id;
+            j["folder_name"] = names[i].first;
+            j["file_id"] = r.file_id;
+            j["file_name"] = names[i].second;
+            j["page"] = r.page;
+            j["total_pages"] = r.total_pages;
+            j["updated_at"] = r.updated_at;
+            arr.push_back(j);
+        }
+        return crow::response(200, arr.dump());
+    });
+
+    // PUT /api/read-history
+    CROW_ROUTE(app, "/api/read-history")
+        .methods("PUT"_method)
+    ([&db, &secret_key](const crow::request& req) {
+        std::string user = get_user(req, secret_key);
+        if (user.empty()) return crow::response(401, R"({"error":"not logged in"})");
+
+        auto body = nlohmann::json::parse(req.body, nullptr, false);
+        if (body.is_discarded() || !body.contains("folder_id") || !body.contains("file_id")
+            || !body.contains("page") || !body.contains("total_pages")) {
+            return crow::response(400, R"({"error":"missing fields"})");
+        }
+
+        std::string folder_id = body["folder_id"].get<std::string>();
+        std::string file_id = body["file_id"].get<std::string>();
+        int page = body["page"].get<int>();
+        int total_pages = body["total_pages"].get<int>();
+
+        if (page < 1) page = 1;
+        if (total_pages < 0) total_pages = 0;
+
+        if (!db.upsert_read_history(folder_id, file_id, page, total_pages)) {
+            return crow::response(500, R"({"error":"save failed"})");
+        }
+
+        return crow::response(200, R"({"ok":true})");
+    });
+
+    // DELETE /api/read-history/<string>
+    CROW_ROUTE(app, "/api/read-history/<string>")
+        .methods("DELETE"_method)
+    ([&db, &secret_key](const crow::request& req, const std::string& folder_id) {
+        std::string user = get_user(req, secret_key);
+        if (user.empty()) return crow::response(401, R"({"error":"not logged in"})");
+
+        if (!db.delete_read_history(folder_id)) {
+            return crow::response(500, R"({"error":"delete failed"})");
+        }
+
+        return crow::response(200, R"({"ok":true})");
+    });
 }
 
 } // namespace kiftd

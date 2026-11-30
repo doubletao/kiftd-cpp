@@ -98,6 +98,7 @@
             <td>{{ file.creator }}</td>
             <td>{{ file.created_at }}</td>
             <td class="actions-cell">
+              <button v-if="canRead(file.name)" class="btn-sm btn-read" @click="openReader(file.id)">Read</button>
               <button v-if="canPreview(file.name)" class="btn-sm" @click="openPreview(file.id, file.name)">Preview</button>
               <button v-if="canPlayDirect(file.name)" class="btn-sm btn-play" @click="openVideoPreview(file.id, file.name, false)">Play</button>
               <button v-if="canTranscode(file.name) && getTranscodeStatusForFile(file.id) === 'none'" class="btn-sm btn-play" @click="openVideoPreview(file.id, file.name, false)">Play</button>
@@ -518,6 +519,16 @@ function openPreview(id: string, name: string) {
   showPreview.value = true
 }
 
+function canRead(name: string): boolean {
+  const dot = name.lastIndexOf('.')
+  if (dot < 0) return false
+  return name.substring(dot + 1).toLowerCase() === 'pdf'
+}
+
+function openReader(fileId: string) {
+  router.push(`/read/${currentFolderId.value}/${fileId}`)
+}
+
 function onPreviewNavigate(id: string, name: string) {
   previewFileId.value = id
   previewFileName.value = name
@@ -879,6 +890,13 @@ onUnmounted(() => stopPolling())
 }
 .btn-play:hover {
   background: #c8e6c9;
+}
+.btn-read {
+  background: #fde8e8;
+  color: #c0392b;
+}
+.btn-read:hover {
+  background: #f9c8c8;
 }
 .btn-transcode {
   background: #e3f2fd;
