@@ -23,6 +23,23 @@ if (typeof Promise.try !== 'function') {
     });
   };
 }
+if (typeof Promise.withResolvers !== 'function') {
+  Promise.withResolvers = function () {
+    let resolve, reject;
+    const promise = new Promise((res, rej) => { resolve = res; reject = rej; });
+    return { promise, resolve, reject };
+  };
+}
+if (typeof AbortSignal.any !== 'function') {
+  AbortSignal.any = function (signals) {
+    const controller = new AbortController();
+    for (const s of signals) {
+      if (s.aborted) { controller.abort(s && s.reason); break; }
+      s.addEventListener('abort', function () { controller.abort(s.reason); }, { once: true });
+    }
+    return controller.signal;
+  };
+}
 /**
  * @licstart The following is the entire license notice for the
  * JavaScript code in this page
