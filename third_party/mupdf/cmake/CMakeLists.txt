@@ -31,7 +31,7 @@ target_include_directories(mupdf_thirdparty PRIVATE ${MUPDF_THIRDPARTY_INCLUDES}
 if(NOT MSVC)
     # openjpeg's opj_config.h ships with OPJ_HAVE_STDINT_H commented out for the
     # MSVC Win32-type fallback; real platforms (Linux) must use <stdint.h>
-    target_compile_definitions(mupdf_thirdparty PRIVATE OPJ_HAVE_STDINT_H=1)
+    target_compile_definitions(mupdf_thirdparty PRIVATE OPJ_HAVE_STDINT_H=1 OPJ_HAVE_INTTYPES_H=1)
 endif()
 # NOTE: the libjpeg-only `verbose=-1` define must NOT leak into libextract
 # sources (it macro-clangs their `int verbose` parameters).
@@ -91,7 +91,7 @@ target_compile_definitions(mupdf PRIVATE OPJ_STATIC HAVE_LCMS2MT=1
 if(NOT MSVC)
     # openjpeg's opj_config.h ships with OPJ_HAVE_STDINT_H commented out for the
     # MSVC Win32-type fallback; real platforms (Linux) must use <stdint.h>
-    target_compile_definitions(mupdf PRIVATE OPJ_HAVE_STDINT_H=1)
+    target_compile_definitions(mupdf PRIVATE OPJ_HAVE_STDINT_H=1 OPJ_HAVE_INTTYPES_H=1)
 endif()
 if(MSVC)
     if(CMAKE_SIZEOF_VOID_P EQUAL 8)
