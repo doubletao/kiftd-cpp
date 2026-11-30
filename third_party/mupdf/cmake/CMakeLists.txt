@@ -15,10 +15,14 @@ set(MUPDF_THIRDPARTY_INCLUDES
     ${MUPDF_ROOT}/thirdparty/freetype/include
     ${MUPDF_ROOT}/thirdparty/freetype/include/freetype
     ${MUPDF_ROOT}/thirdparty/gumbo-parser/src
-    ${MUPDF_ROOT}/thirdparty/gumbo-parser/visualc/include
     ${MUPDF_ROOT}/include
     ${MUPDF_ROOT}/include/mupdf
 )
+if(MSVC)
+    # MSVC-only shims (e.g. gumbo's strings.h mapping strcasecmp to _stricmp);
+    # must not be on the include path on real POSIX platforms
+    list(APPEND MUPDF_THIRDPARTY_INCLUDES ${MUPDF_ROOT}/thirdparty/gumbo-parser/visualc/include)
+endif()
 
 # --- Bundled third-party C libraries (freetype/zlib/libjpeg/openjpeg/jbig2dec/lcms2/gumbo/mujs) ---
 list(TRANSFORM MUPDF_THIRDPARTY_SOURCES PREPEND ${MUPDF_ROOT}/)
