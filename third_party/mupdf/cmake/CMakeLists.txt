@@ -42,6 +42,7 @@ list(FILTER MUPDF_EXTRACT_SOURCES EXCLUDE REGEX ".*(test|extract-exe)\\.c$")
 add_library(mupdf_extract STATIC ${MUPDF_EXTRACT_SOURCES})
 target_include_directories(mupdf_extract PRIVATE
     ${MUPDF_ROOT}/thirdparty/extract/include
+    ${MUPDF_ROOT}/thirdparty/extract/src
     ${MUPDF_ROOT}/thirdparty/zlib)
 if(MSVC)
     target_compile_definitions(mupdf_extract PRIVATE _CRT_SECURE_NO_WARNINGS)
