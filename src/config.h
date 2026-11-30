@@ -57,6 +57,12 @@ struct Config {
     int play_progress_threshold = 90;   // 0-100, position/duration >= this% = watched
     bool auto_transcode_next = false;
 
+    // Server-side PDF page rendering
+    std::string render_dir;             // data_dir + "/render_cache"
+    int render_width = 1400;            // default rendered page width in px
+    int render_width_max = 4000;        // upper bound for per-request ?w=
+    int render_quality = 85;            // JPEG quality
+
     // Security
     std::string secret_key;             // for cookie signing
 

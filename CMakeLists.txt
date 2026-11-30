@@ -47,6 +47,7 @@ add_executable(kiftd
     src/filestore.cpp
     src/transcode_manager.cpp
     src/live_segmenter.cpp
+    src/pdf_renderer.cpp
     src/controllers/auth_controller.cpp
     src/controllers/admin_controller.cpp
     src/controllers/user_controller.cpp
@@ -90,4 +91,15 @@ if(KIFTD_ENABLE_SSL)
     endif()
     target_compile_definitions(kiftd PRIVATE CROW_ENABLE_SSL)
     target_link_libraries(kiftd PRIVATE ssl crypto)
+endif()
+
+# Server-side PDF rendering (muPDF, built from local source as static libs)
+option(KIFTD_ENABLE_PDF_RENDER "Enable server-side PDF page rendering via bundled muPDF" ON)
+if(KIFTD_ENABLE_PDF_RENDER)
+    add_subdirectory(third_party/mupdf/cmake EXCLUDE_FROM_ALL)
+    target_compile_definitions(kiftd PRIVATE KIFTD_ENABLE_PDF_RENDER)
+    target_link_libraries(kiftd PRIVATE mupdf mupdf_harfbuzz mupdf_thirdparty mupdf_extract)
+    if(WIN32)
+        target_link_libraries(kiftd PRIVATE advapi32)
+    endif()
 endif()

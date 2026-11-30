@@ -129,3 +129,9 @@ export const updateReadHistory = (folderId: string, fileId: string, page: number
   api.put('/read-history', { folder_id: folderId, file_id: fileId, page, total_pages: totalPages })
 
 export const deleteReadHistory = (folderId: string) => api.delete(`/read-history/${folderId}`)
+
+// Server-rendered PDF pages (image-based reader)
+export const getPdfPages = (id: string) => api.get(`/files/${id}/pages`)
+
+export const getPdfPageUrl = (id: string, page: number, width?: number) =>
+  `/api/files/${id}/page/${page}${width ? `?w=${width}` : ''}`

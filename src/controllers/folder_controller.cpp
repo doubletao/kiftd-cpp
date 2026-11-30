@@ -187,6 +187,8 @@ void register_folder_routes(crow::SimpleApp& app, Database& db, FileStore& store
             std::string cache_dir = cfg.transcode_dir + "/" + fid;
             std::error_code ec;
             fs::remove_all(fs::path(cache_dir), ec);
+            // Remove rendered-page caches too
+            fs::remove_all(cfg.render_dir + "/" + fid, ec);
         }
 
         return crow::response(200, R"({"ok":true})");

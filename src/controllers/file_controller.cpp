@@ -1,6 +1,7 @@
 #include "controllers/file_controller.h"
 #include "utils/uuid.h"
 #include "utils/common.h"
+#include "pdf_renderer.h"
 #include <nlohmann/json.hpp>
 #include <fstream>
 #include <filesystem>
@@ -11,6 +12,26 @@
 namespace fs = std::filesystem;
 
 namespace kiftd {
+
+// ---- Server-side PDF page render cache helpers ----
+
+static std::string render_cache_dir(const Config& cfg, const std::string& file_id) {
+    return cfg.render_dir + "/" + file_id;
+}
+
+static std::string render_cache_page_path(const Config& cfg, const std::string& file_id,
+                                          int page, int width) {
+    return render_cache_dir(cfg, file_id) + "/" + std::to_string(page) + "_" + std::to_string(width) + ".jpg";
+}
+
+static bool read_file_bytes(const std::string& path, std::string& out) {
+    std::ifstream ifs(path, std::ios::binary);
+    if (!ifs) return false;
+    std::ostringstream ss;
+    ss << ifs.rdbuf();
+    out = ss.str();
+    return !out.empty();
+}
 
 // Extract multipart boundary from Content-Type header
 static std::string extract_boundary(const crow::request& req) {
@@ -446,6 +467,105 @@ void register_file_routes(crow::SimpleApp& app, Database& db, FileStore& store, 
         return res;
     });
 
+    // GET /api/files/<string>/pages - page metadata for the image-based PDF reader.
+    // Opens the document, caches page count + first-page dimensions in meta.json.
+    CROW_ROUTE(app, "/api/files/<string>/pages")
+        .methods("GET"_method)
+    ([&db, &store, &cfg](const crow::request& req, const std::string& file_id) {
+        std::string user = get_user(req, cfg.secret_key);
+        if (user.empty()) return crow::response(401, R"({"error":"not logged in"})");
+
+        auto file = db.get_file(file_id);
+        if (file.id.empty()) return crow::response(404, R"({"error":"file not found"})");
+        if (get_content_type(file.name) != "application/pdf") {
+            return crow::response(400, R"({"error":"not a pdf"})");
+        }
+        std::string path = store.get_path(file.disk_name);
+        if (!fs::exists(path)) return crow::response(404, R"({"error":"file missing"})");
+
+        std::string dir = render_cache_dir(cfg, file_id);
+        std::string meta_path = dir + "/meta.json";
+        std::string meta_raw;
+        int pages = -1, width = cfg.render_width, height = 0;
+
+        if (read_file_bytes(meta_path, meta_raw)) {
+            try {
+                auto m = nlohmann::json::parse(meta_raw);
+                pages = m.value("pages", -1);
+                width = m.value("width", cfg.render_width);
+                height = m.value("height", 0);
+            } catch (...) { pages = -1; }
+        }
+
+        if (pages <= 0) {
+            // First open: render page 1 to learn the page count and aspect,
+            // which also warms the page cache
+            std::cerr << "[pages] meta missing, rendering page 1..." << std::endl;
+            std::vector<unsigned char> jpeg;
+            int h = 0;
+            if (!PdfRenderer::instance().render_page(path, 1, cfg.render_width, jpeg, pages, h)) {
+                std::cerr << "[pages] render FAILED" << std::endl;
+                return crow::response(500, R"({"error":"pdf render failed"})");
+            }
+            std::cerr << "[pages] rendered, jpeg=" << jpeg.size() << std::endl;
+            width = cfg.render_width;
+            height = h;
+            fs::create_directories(dir);
+            std::ofstream ofs(render_cache_page_path(cfg, file_id, 1, width), std::ios::binary);
+            ofs.write(reinterpret_cast<const char*>(jpeg.data()), (std::streamsize)jpeg.size());
+            std::cerr << "[pages] cache written" << std::endl;
+            std::ofstream mfs(meta_path);
+            mfs << nlohmann::json{{"pages", pages}, {"width", width}, {"height", height}}.dump();
+            std::cerr << "[pages] meta written" << std::endl;
+        }
+
+        return crow::response(200, nlohmann::json{
+            {"pages", pages}, {"width", width}, {"height", height}}.dump());
+    });
+
+    // GET /api/files/<string>/page/<int> - one rendered page as JPEG (cached on disk)
+    CROW_ROUTE(app, "/api/files/<string>/page/<int>")
+        .methods("GET"_method)
+    ([&db, &store, &cfg](const crow::request& req, const std::string& file_id, int page_no) {
+        std::string user = get_user(req, cfg.secret_key);
+        if (user.empty()) return crow::response(401, R"({"error":"not logged in"})");
+
+        auto file = db.get_file(file_id);
+        if (file.id.empty()) return crow::response(404, R"({"error":"file not found"})");
+        if (get_content_type(file.name) != "application/pdf" || page_no < 1) {
+            return crow::response(400, R"({"error":"invalid request"})");
+        }
+
+        int width = cfg.render_width;
+        if (req.url_params.get("w")) {
+            try { width = std::stoi(req.url_params.get("w")); } catch (...) { width = cfg.render_width; }
+        }
+        if (width < 200) width = 200;
+        if (width > cfg.render_width_max) width = cfg.render_width_max;
+
+        std::string cache_path = render_cache_page_path(cfg, file_id, page_no, width);
+        std::string body;
+        if (!read_file_bytes(cache_path, body)) {
+            std::string path = store.get_path(file.disk_name);
+            if (!fs::exists(path)) return crow::response(404, R"({"error":"file missing"})");
+            std::vector<unsigned char> jpeg;
+            int total = 0, h = 0;
+            if (!PdfRenderer::instance().render_page(path, page_no, width, jpeg, total, h)) {
+                return crow::response(500, R"({"error":"pdf render failed"})");
+            }
+            body.assign(jpeg.begin(), jpeg.end());
+            fs::create_directories(render_cache_dir(cfg, file_id));
+            std::ofstream ofs(cache_path, std::ios::binary);
+            ofs.write(reinterpret_cast<const char*>(jpeg.data()), (std::streamsize)jpeg.size());
+        }
+
+        crow::response res(200, std::move(body));
+        res.set_header("Content-Type", "image/jpeg");
+        // Pages never change for a given file+width: allow aggressive caching
+        res.set_header("Cache-Control", "private, max-age=31536000, immutable");
+        return res;
+    });
+
     // PUT /api/files/<string> - rename file
     CROW_ROUTE(app, "/api/files/<string>")
         .methods("PUT"_method)
@@ -487,6 +607,8 @@ void register_file_routes(crow::SimpleApp& app, Database& db, FileStore& store, 
         }
         db.delete_read_history_by_file(file_id);
         store.remove(disk_name);
+        std::error_code ec;
+        fs::remove_all(render_cache_dir(cfg, file_id), ec);
 
         return crow::response(200, R"({"ok":true})");
     });

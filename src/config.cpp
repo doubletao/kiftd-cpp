@@ -20,11 +20,15 @@ void Config::apply_defaults() {
     if (transcode_dir.empty()) {
         transcode_dir = data_dir + "/transcode";
     }
+    if (render_dir.empty()) {
+        render_dir = data_dir + "/render_cache";
+    }
 
     // Ensure directories exist
     fs::create_directories(data_dir);
     fs::create_directories(files_dir);
     fs::create_directories(temp_dir);
+    fs::create_directories(render_dir);
 }
 
 void Config::load(const std::string& config_path) {
@@ -84,6 +88,14 @@ void Config::load(const std::string& config_path) {
         if (j.contains("transcode_dir")) {
             transcode_dir = j["transcode_dir"].get<std::string>();
         }
+        // PDF render config
+        if (j.contains("render_dir")) {
+            render_dir = j["render_dir"].get<std::string>();
+            fs::create_directories(render_dir);
+        }
+        if (j.contains("render_width")) render_width = j["render_width"].get<int>();
+        if (j.contains("render_width_max")) render_width_max = j["render_width_max"].get<int>();
+        if (j.contains("render_quality")) render_quality = j["render_quality"].get<int>();
         if (j.contains("transcode_concurrency")) {
             transcode_concurrency = j["transcode_concurrency"].get<int>();
         }
