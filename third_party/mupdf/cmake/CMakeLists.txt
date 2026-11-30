@@ -28,6 +28,11 @@ endif()
 list(TRANSFORM MUPDF_THIRDPARTY_SOURCES PREPEND ${MUPDF_ROOT}/)
 add_library(mupdf_thirdparty STATIC ${MUPDF_THIRDPARTY_SOURCES})
 target_include_directories(mupdf_thirdparty PRIVATE ${MUPDF_THIRDPARTY_INCLUDES})
+if(NOT MSVC)
+    # openjpeg's opj_config.h ships with OPJ_HAVE_STDINT_H commented out for the
+    # MSVC Win32-type fallback; real platforms (Linux) must use <stdint.h>
+    target_compile_definitions(mupdf_thirdparty PRIVATE OPJ_HAVE_STDINT_H=1)
+endif()
 # NOTE: the libjpeg-only `verbose=-1` define must NOT leak into libextract
 # sources (it macro-clangs their `int verbose` parameters).
 
