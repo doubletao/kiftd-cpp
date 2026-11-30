@@ -1,3 +1,28 @@
+// KIFTD-PATCH: polyfills for older mobile browsers - pdf.js 6.5 relies on
+// 2025-era engine APIs (Map.prototype.getOrInsert*, Promise.try) without
+// shipping polyfills of its own.
+if (typeof Map.prototype.getOrInsert !== 'function') {
+  Map.prototype.getOrInsert = function (key, defaultValue) {
+    if (this.has(key)) { return this.get(key); }
+    this.set(key, defaultValue);
+    return defaultValue;
+  };
+}
+if (typeof Map.prototype.getOrInsertComputed !== 'function') {
+  Map.prototype.getOrInsertComputed = function (key, callback) {
+    if (this.has(key)) { return this.get(key); }
+    const value = callback(key);
+    this.set(key, value);
+    return value;
+  };
+}
+if (typeof Promise.try !== 'function') {
+  Promise.try = function (fn, ...args) {
+    return new Promise((resolve, reject) => {
+      try { resolve(fn(...args)); } catch (e) { reject(e); }
+    });
+  };
+}
 /**
  * @licstart The following is the entire license notice for the
  * JavaScript code in this page
