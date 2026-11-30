@@ -79,6 +79,11 @@ target_compile_definitions(mupdf PRIVATE OPJ_STATIC HAVE_LCMS2MT=1
     # Skip the 100MB+ Noto/SIL font collection; keep urw base14 + Droid CJK
     # fallback (glyph fallback for CJK text PDFs still works, latin uses urw)
     TOFU_NOTO TOFU_SIL TOFU_CJK_LANG)
+if(NOT MSVC)
+    # openjpeg's opj_config.h ships with OPJ_HAVE_STDINT_H commented out for the
+    # MSVC Win32-type fallback; real platforms (Linux) must use <stdint.h>
+    target_compile_definitions(mupdf PRIVATE OPJ_HAVE_STDINT_H=1)
+endif()
 if(MSVC)
     if(CMAKE_SIZEOF_VOID_P EQUAL 8)
         target_compile_definitions(mupdf PRIVATE WIN64)
