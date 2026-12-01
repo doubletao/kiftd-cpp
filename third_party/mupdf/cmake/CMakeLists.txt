@@ -61,7 +61,11 @@ if(MSVC)
 endif()
 
 # --- HarfBuzz (C++ third-party, text shaping) ---
+# Exclude the amalgamation TUs (harfbuzz.cc / harfbuzz-subset.cc #include all
+# the other .cc files) — compiling them alongside the individual files yields
+# duplicate-symbol link errors on ELF.
 file(GLOB MUPDF_HARFBUZZ_SOURCES ${MUPDF_ROOT}/thirdparty/harfbuzz/src/*.cc)
+list(FILTER MUPDF_HARFBUZZ_SOURCES EXCLUDE REGEX ".*(harfbuzz|amalgamation)\\.cc$")
 add_library(mupdf_harfbuzz STATIC ${MUPDF_HARFBUZZ_SOURCES})
 target_include_directories(mupdf_harfbuzz PRIVATE
     ${MUPDF_ROOT}/thirdparty/harfbuzz/src
