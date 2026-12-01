@@ -246,21 +246,29 @@ async function onDrop(e: DragEvent) {
   const items = e.dataTransfer?.items
   if (!items?.length) return
 
-  const fileList: File[] = []
-  const folderEntries: FileEntry[] = []
-  let hasFolder = false
-
+  // 必须同步收集完 file 和 directory entry：
+  // drop 事件返回后 dataTransfer 会被浏览器清空，异步读取期间无法再访问 items
+  const droppedFiles: File[] = []
+  const dirEntries: FileSystemEntry[] = []
   for (let i = 0; i < items.length; i++) {
     const entry = items[i].webkitGetAsEntry?.()
     if (!entry) continue
-
     if (entry.isFile) {
-      fileList.push(items[i].getAsFile()!)
+      const file = items[i].getAsFile()
+      if (file) droppedFiles.push(file)
     } else if (entry.isDirectory) {
-      hasFolder = true
-      const entries = await readEntryRecursive(entry, '')
-      folderEntries.push(...entries)
+      dirEntries.push(entry)
     }
+  }
+
+  const fileList: File[] = droppedFiles
+  const folderEntries: FileEntry[] = []
+  let hasFolder = false
+
+  for (const entry of dirEntries) {
+    hasFolder = true
+    const entries = await readEntryRecursive(entry, '')
+    folderEntries.push(...entries)
   }
 
   if (hasFolder && folderEntries.length > 0) {
