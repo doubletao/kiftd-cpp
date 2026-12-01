@@ -26,6 +26,9 @@ endif()
 
 # --- Bundled third-party C libraries (freetype/zlib/libjpeg/openjpeg/jbig2dec/lcms2/gumbo/mujs) ---
 list(TRANSFORM MUPDF_THIRDPARTY_SOURCES PREPEND ${MUPDF_ROOT}/)
+# mujs's one.c is an amalgamation of all js*.c — keep only the individual files
+# (MSVC's linker silently picks the first definition, ELF ld errors out)
+list(FILTER MUPDF_THIRDPARTY_SOURCES EXCLUDE REGEX ".*/mujs/one\\.c$")
 add_library(mupdf_thirdparty STATIC ${MUPDF_THIRDPARTY_SOURCES})
 target_include_directories(mupdf_thirdparty PRIVATE ${MUPDF_THIRDPARTY_INCLUDES})
 if(NOT MSVC)
