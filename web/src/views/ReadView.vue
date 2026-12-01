@@ -39,10 +39,11 @@
           :style="{ minHeight: slotHeight + 'px' }"
         >
           <img
+            v-if="armed.has(n)"
             :src="getPdfPageUrl(fileId, n, baseW)"
-            loading="lazy"
             decoding="async"
             :style="{ width: displayWidth + 'px' }"
+            @error="onImgError(n, $event)"
           />
         </div>
       </div>
@@ -54,6 +55,7 @@
           :key="currentPage"
           class="page-img"
           :style="{ width: displayWidth + 'px' }"
+          @error="onImgError(currentPage, $event)"
         />
       </div>
 
@@ -63,6 +65,15 @@
         <div class="hotzone hotzone-center" @click.stop="toggleToolbar"></div>
         <div class="hotzone hotzone-right" @click.stop="nextPage"></div>
       </template>
+
+      <!-- Persistent floating toggle: always reachable on touch devices -->
+      <button
+        v-if="!loading && !loadError"
+        class="fab"
+        :class="{ raised: toolbarVisible }"
+        title="菜单"
+        @click.stop="toggleToolbar"
+      >☰</button>
 
       <!-- Floating toolbar -->
       <div
@@ -90,7 +101,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, watch, onMounted, onBeforeUnmount, nextTick } from 'vue'
+import { ref, computed, watch, onMounted, onBeforeUnmount, nextTick, reactive } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { getFolder, getReadHistory, updateReadHistory, getPdfPages, getPdfPageUrl } from '../api'
 
@@ -140,6 +151,17 @@ let destroyed = false
 
 const MIN_SCALE = 0.1
 const MAX_SCALE = 4.0
+// Chrome caps a scroll container at 2^25 px — content beyond that is
+// unreachable ("missing" pages). Keep total scroll height under the cap.
+const MAX_SCROLL_PX = 33554432 - 8000
+
+function clampScale(s: number): number {
+  const n = numPages.value
+  if (n <= 0 || !baseH.value) return s
+  const overhead = 12 * n + 124 // inter-slot gaps + container padding
+  const byBudget = (MAX_SCROLL_PX - overhead) / (baseH.value * n)
+  return Math.min(s, Math.max(MIN_SCALE, byBudget))
+}
 
 function getExt(name: string): string {
   const dot = name.lastIndexOf('.')
@@ -176,6 +198,10 @@ function onToolbarLeave() {
 }
 
 function onReaderMouseMove(e: MouseEvent) {
+  // Touch taps synthesize a mousemove before their click — without this
+  // guard the synthetic move shows the toolbar and the following click
+  // toggles it straight back off (toolbar never appears on phones).
+  if (Date.now() - lastTouchTs < 800) return
   const el = readerRef.value
   if (!el) return
   const rect = el.getBoundingClientRect()
@@ -258,13 +284,13 @@ async function enterMode() {
 
 function zoomBy(delta: number) {
   fitMode.value = 'none'
-  scale.value = Math.min(MAX_SCALE, Math.max(MIN_SCALE, Math.round((scale.value + delta) * 10) / 10))
+  scale.value = clampScale(Math.min(MAX_SCALE, Math.max(MIN_SCALE, Math.round((scale.value + delta) * 10) / 10)))
 }
 
 function fitTo(kind: FitMode) {
   if (kind === 'none') {
     fitMode.value = 'none'
-    scale.value = 1
+    scale.value = clampScale(1)
   } else {
     fitMode.value = kind
     const el = mode.value === 'page' ? pageRef.value : scrollRef.value
@@ -273,7 +299,7 @@ function fitTo(kind: FitMode) {
     const w = el.clientWidth - pad * 2
     const h = el.clientHeight - pad * 2
     const s = kind === 'width' ? w / baseW.value : h / baseH.value
-    scale.value = Math.min(MAX_SCALE, Math.max(MIN_SCALE, Math.round(s * 100) / 100))
+    scale.value = clampScale(Math.min(MAX_SCALE, Math.max(MIN_SCALE, Math.round(s * 100) / 100)))
   }
 }
 
@@ -287,6 +313,7 @@ function setSlot(n: number, el: any) {
 function setupObserver() {
   const container = scrollRef.value
   if (!container) return
+  setupArmObserver()
   observer = new IntersectionObserver(
     entries => {
       for (const e of entries) {
@@ -314,10 +341,48 @@ function setupObserver() {
 let observer: IntersectionObserver | null = null
 const visibleRatios = new Map<number, number>()
 
+// Scroll mode prefetch: mount <img> for slots near the viewport (2 screens
+// ahead) instead of native lazy loading, so pages start rendering before
+// they scroll into view — the server needs ~0.5s per cold page.
+const armed = reactive(new Set<number>())
+let armObserver: IntersectionObserver | null = null
+const imgRetried = new Set<number>()
+
+function setupArmObserver() {
+  const container = scrollRef.value
+  if (!container) return
+  armObserver = new IntersectionObserver(
+    entries => {
+      for (const e of entries) {
+        if (!e.isIntersecting) continue
+        const n = Number((e.target as HTMLElement).dataset.page)
+        if (n && !armed.has(n)) armed.add(n)
+      }
+    },
+    { root: container, rootMargin: '200% 0px', threshold: 0 }
+  )
+  for (const [, el] of slotEls) armObserver.observe(el)
+}
+
+// Retry a failed page render once (transient server/network errors)
+function onImgError(n: number, e: Event) {
+  const img = e.target as HTMLImageElement
+  if (imgRetried.has(n)) return
+  imgRetried.add(n)
+  window.setTimeout(() => {
+    const url = getPdfPageUrl(fileId.value, n, baseW.value)
+    img.src = url + (url.includes('?') ? '&' : '?') + 'retry=' + Date.now()
+  }, 800)
+}
+
 function cleanupObservers() {
   if (observer) {
     observer.disconnect()
     observer = null
+  }
+  if (armObserver) {
+    armObserver.disconnect()
+    armObserver = null
   }
   visibleRatios.clear()
 }
@@ -326,14 +391,17 @@ function cleanupObservers() {
 
 let touchStartX = 0
 let touchStartY = 0
+let lastTouchTs = 0
 
 function onTouchStart(e: TouchEvent) {
+  lastTouchTs = Date.now()
   if (mode.value !== 'page' || !e.touches.length) return
   touchStartX = e.touches[0].clientX
   touchStartY = e.touches[0].clientY
 }
 
 function onTouchEnd(e: TouchEvent) {
+  lastTouchTs = Date.now()
   if (mode.value !== 'page' || !e.changedTouches.length) return
   const dx = e.changedTouches[0].clientX - touchStartX
   const dy = e.changedTouches[0].clientY - touchStartY
@@ -417,6 +485,8 @@ async function loadPdf(initialPage: number) {
   loadError.value = ''
   cleanupObservers()
   slotEls.clear()
+  armed.clear()
+  imgRetried.clear()
 
   try {
     const res = await getPdfPages(fileId.value)
@@ -434,6 +504,7 @@ async function loadPdf(initialPage: number) {
 
     // Default to fit-width so phones show the full page immediately
     if (fitMode.value === 'none' || fitMode.value === 'width') fitTo('width')
+    scale.value = clampScale(scale.value)
     if (mode.value === 'scroll') {
       setupObserver()
       const slot = slotEls.get(currentPage.value)
@@ -627,11 +698,38 @@ onBeforeUnmount(() => {
   bottom: 0;
   z-index: 10;
   cursor: pointer;
+  touch-action: manipulation;
   -webkit-tap-highlight-color: transparent;
 }
 .hotzone-left { left: 0; width: 28%; }
 .hotzone-center { left: 28%; width: 44%; }
 .hotzone-right { left: 72%; width: 28%; }
+
+/* Persistent floating toggle (bottom-left) */
+.fab {
+  position: absolute;
+  left: 14px;
+  bottom: 16px;
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  background: rgba(28, 30, 32, 0.75);
+  border: 1px solid #5a5f61;
+  color: #ddd;
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+  z-index: 40;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+  transition: bottom 0.2s ease, background 0.2s;
+}
+.fab:hover { background: rgba(50, 53, 55, 0.9); }
+.fab:active { background: rgba(70, 74, 76, 0.95); }
+.fab.raised { bottom: 84px; }
+@media (max-width: 640px) {
+  .fab.raised { bottom: 136px; }
+}
 
 /* Toolbar */
 .toolbar {
@@ -669,6 +767,8 @@ onBeforeUnmount(() => {
   cursor: pointer;
   font-size: 0.8rem;
   white-space: nowrap;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
 }
 .tb-btn:hover { background: #3a3e40; }
 .tb-btn.active { color: #7ab8ff; }

@@ -1,6 +1,7 @@
 #include "pdf_renderer.h"
 
 #include <mupdf/fitz.h>
+#include <chrono>
 #include <iostream>
 #include <mutex>
 #include <sstream>
@@ -9,6 +10,11 @@ namespace kiftd {
 
 namespace {
 std::mutex g_render_mutex;
+
+long long ms_since(std::chrono::steady_clock::time_point t0) {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - t0).count();
+}
 }
 
 PdfRenderer& PdfRenderer::instance() {
@@ -45,17 +51,18 @@ bool PdfRenderer::render_page(const std::string& pdf_path, int page_no, int targ
     bool ok = false;
     fz_try(ctx) {
         fz_register_document_handlers(ctx);
-        std::cerr << "[pdf] opening..." << std::endl;
+        auto t_open = std::chrono::steady_clock::now();
         fz_document* doc = fz_open_document(ctx, pdf_path.c_str());
         int total = fz_count_pages(ctx, doc);
         total_pages_out = total;
         if (total <= 0) { fz_throw(ctx, FZ_ERROR_GENERIC, "no pages"); }
-        std::cerr << "[pdf] pages=" << total << std::endl;
+        long long open_ms = ms_since(t_open);
 
         int idx = page_no - 1;
         if (idx < 0) idx = 0;
         if (idx >= total) idx = total - 1;
 
+        auto t_draw = std::chrono::steady_clock::now();
         fz_page* page = fz_load_page(ctx, doc, idx);
 
         // scale = requested pixel width / page width in points (72dpi)
@@ -67,24 +74,25 @@ bool PdfRenderer::render_page(const std::string& pdf_path, int page_no, int targ
         // Draw onto a flat RGB pixmap (white background, no alpha - JPEG has none)
         fz_rect irect = fz_transform_rect(bounds, ctm);
         fz_irect area = fz_round_rect(irect);
-        std::cerr << "[pdf] pixmap " << area.x1 - area.x0 << "x" << area.y1 - area.y0 << std::endl;
         fz_pixmap* pix = fz_new_pixmap_with_bbox(ctx, fz_device_rgb(ctx), area, nullptr, 0);
         fz_clear_pixmap_with_value(ctx, pix, 0xff);
 
         fz_device* dev = fz_new_draw_device(ctx, ctm, pix);
-        std::cerr << "[pdf] running page..." << std::endl;
         fz_run_page(ctx, page, dev, fz_identity, nullptr);
         fz_close_device(ctx, dev);
         fz_drop_device(ctx, dev);
-        std::cerr << "[pdf] encoding jpeg..." << std::endl;
+        long long draw_ms = ms_since(t_draw);
 
+        auto t_enc = std::chrono::steady_clock::now();
         fz_buffer* buf = fz_new_buffer_from_pixmap_as_jpeg(
             ctx, pix, fz_default_color_params, 85, 0);
 
         jpeg_out.assign(buf->data, buf->data + buf->len);
         height_out = pix->h;
         ok = !jpeg_out.empty();
-        std::cerr << "[pdf] done, jpeg=" << jpeg_out.size() << " bytes" << std::endl;
+        std::cerr << "[pdf] page=" << page_no << " open=" << open_ms
+                  << "ms draw=" << draw_ms << "ms enc=" << ms_since(t_enc)
+                  << "ms jpeg=" << jpeg_out.size() / 1024 << "KB" << std::endl;
 
         fz_drop_buffer(ctx, buf);
         fz_drop_pixmap(ctx, pix);
