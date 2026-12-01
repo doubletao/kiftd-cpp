@@ -4,7 +4,12 @@
       <button class="btn-back" @click="goBack">‹ 返回</button>
       <div class="header-title">
         <span class="file-name" :title="currentChapter?.name">{{ currentChapter?.name || 'Loading...' }}</span>
-        <span class="page-indicator" v-if="numPages">{{ currentPage }} / {{ numPages }} 页</span>
+        <span
+          class="page-indicator"
+          v-if="numPages"
+          title="点击跳转到指定页"
+          @click.stop="openJump"
+        >{{ currentPage }} / {{ numPages }} 页</span>
       </div>
       <div class="header-right" v-if="chapters.length > 1">
         <span class="chapter-pos">章 {{ chapterIndex + 1 }}/{{ chapters.length }}</span>
@@ -96,6 +101,29 @@
         <button class="tb-btn" :class="{ active: fitMode === 'width' }" @click="fitTo('width')">适合页宽</button>
         <button class="tb-btn" :class="{ active: fitMode === 'height' }" @click="fitTo('height')">适合页高</button>
       </div>
+
+      <!-- Page jump dialog -->
+      <div v-if="jumpVisible" class="jump-mask" @click.self="jumpVisible = false">
+        <div class="jump-dialog">
+          <div class="jump-title">跳转到页面</div>
+          <input
+            ref="jumpInputRef"
+            v-model="jumpText"
+            class="jump-input"
+            type="number"
+            inputmode="numeric"
+            :min="1"
+            :max="numPages"
+            @keydown.enter="confirmJump"
+            @keydown.esc="jumpVisible = false"
+          />
+          <div class="jump-hint">共 {{ numPages }} 页</div>
+          <div class="jump-actions">
+            <button class="jump-btn" @click="jumpVisible = false">取消</button>
+            <button class="jump-btn primary" @click="confirmJump">跳转</button>
+          </div>
+        </div>
+      </div>
     </div>
   </div>
 </template>
@@ -134,6 +162,11 @@ const baseH = ref(1960)  // page-1 height at that width
 // Toolbar
 const toolbarVisible = ref(false)
 let hideTimer: number | undefined
+
+// Page jump dialog
+const jumpVisible = ref(false)
+const jumpText = ref('')
+const jumpInputRef = ref<HTMLInputElement | null>(null)
 
 // DOM refs
 const readerRef = ref<HTMLElement | null>(null)
@@ -245,13 +278,18 @@ function nextPage() {
   }
 }
 
-function scrollToPage(n: number) {
+function scrollToPage(n: number, instant = false) {
   const target = Math.min(Math.max(1, n), numPages.value)
   const slot = slotEls.get(target)
   const container = scrollRef.value
   if (!slot || !container) return
   setCurrentPage(target)
-  container.scrollTo({ top: slot.offsetTop - 8, behavior: 'smooth' })
+  // Arm the target (and neighbours) immediately so a far jump starts
+  // fetching the destination pages instead of loading en route
+  armed.add(target)
+  if (target > 1) armed.add(target - 1)
+  if (target < numPages.value) armed.add(target + 1)
+  container.scrollTo({ top: slot.offsetTop - 8, behavior: instant ? 'auto' : 'smooth' })
 }
 
 async function switchChapter(dir: number) {
@@ -422,9 +460,37 @@ function onScrollClick(e: MouseEvent) {
   if (x >= rect.width * 0.28 && x <= rect.width * 0.72) toggleToolbar()
 }
 
+// ---------- Page jump ----------
+
+function openJump() {
+  if (!numPages.value) return
+  jumpText.value = String(currentPage.value)
+  jumpVisible.value = true
+  nextTick(() => {
+    jumpInputRef.value?.focus()
+    jumpInputRef.value?.select()
+  })
+}
+
+function confirmJump() {
+  const n = Math.round(Number(jumpText.value))
+  jumpVisible.value = false
+  if (!Number.isFinite(n) || numPages.value < 1) return
+  const target = Math.min(Math.max(1, n), numPages.value)
+  if (mode.value === 'page') {
+    setCurrentPage(target)
+  } else {
+    scrollToPage(target, true) // instant: no smooth-scroll loading en route
+  }
+}
+
 // ---------- Keyboard ----------
 
 function onKeydown(e: KeyboardEvent) {
+  if (jumpVisible.value) {
+    if (e.key === 'Escape') jumpVisible.value = false
+    return
+  }
   if (loading.value || loadError.value) return
   if (e.key === 'ArrowLeft') {
     e.preventDefault()
@@ -626,7 +692,12 @@ onBeforeUnmount(() => {
   font-size: 0.8rem;
   color: #999;
   white-space: nowrap;
+  cursor: pointer;
+  padding: 0.15rem 0.4rem;
+  border: 1px solid #555;
+  border-radius: 6px;
 }
+.page-indicator:hover { color: #7ab8ff; border-color: #7ab8ff; }
 .header-right { font-size: 0.8rem; color: #999; white-space: nowrap; }
 
 .reader {
@@ -735,6 +806,55 @@ onBeforeUnmount(() => {
 @media (max-width: 640px) {
   .fab.raised { bottom: 136px; }
 }
+
+/* Page jump dialog */
+.jump-mask {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.45);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 200;
+}
+.jump-dialog {
+  background: #2a2d2f;
+  border: 1px solid #4a4e50;
+  border-radius: 12px;
+  padding: 1rem 1.2rem;
+  width: 240px;
+  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.5);
+  text-align: center;
+}
+.jump-title { color: #eee; font-size: 0.95rem; margin-bottom: 0.7rem; }
+.jump-input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 0.45rem 0.5rem;
+  font-size: 1.1rem;
+  text-align: center;
+  background: #1b1d1f;
+  border: 1px solid #555;
+  border-radius: 8px;
+  color: #fff;
+  outline: none;
+}
+.jump-input:focus { border-color: #7ab8ff; }
+.jump-hint { color: #888; font-size: 0.78rem; margin-top: 0.45rem; }
+.jump-actions { display: flex; gap: 0.5rem; margin-top: 0.8rem; }
+.jump-btn {
+  flex: 1;
+  padding: 0.4rem 0;
+  border-radius: 8px;
+  border: 1px solid #555;
+  background: #3a3e40;
+  color: #ddd;
+  font-size: 0.85rem;
+  cursor: pointer;
+}
+.jump-btn:hover { background: #454a4c; }
+.jump-btn.primary { background: #2f6fb3; border-color: #2f6fb3; color: #fff; }
+.jump-btn.primary:hover { background: #3a7dc4; }
 
 /* Toolbar */
 .toolbar {
