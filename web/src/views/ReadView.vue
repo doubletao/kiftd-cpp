@@ -664,6 +664,7 @@ onBeforeUnmount(() => {
 .scroll-container::-webkit-scrollbar-thumb { background: #3a3e40; border-radius: 4px; }
 .page-slot {
   position: relative;
+  flex-shrink: 0;
   background: #fff;
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.4);
   display: flex;
@@ -676,9 +677,13 @@ onBeforeUnmount(() => {
 .page-container {
   position: absolute;
   inset: 0;
+  /* column + flex-start: vertical centering (align-items on a row flex /
+     justify-content: center) makes the overflowing start edge unreachable,
+     silently cutting the top/bottom of tall pages */
   display: flex;
+  flex-direction: column;
   align-items: center;
-  justify-content: center;
+  justify-content: flex-start;
   overflow: auto;
   padding: 12px;
   box-sizing: border-box;
