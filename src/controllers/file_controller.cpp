@@ -8,6 +8,13 @@
 #include <stdexcept>
 #include <sstream>
 #include <iostream>
+#include <thread>
+#include <chrono>
+#ifdef _WIN32
+#include <process.h>
+#else
+#include <unistd.h>
+#endif
 
 namespace fs = std::filesystem;
 
@@ -31,6 +38,43 @@ static bool read_file_bytes(const std::string& path, std::string& out) {
     ss << ifs.rdbuf();
     out = ss.str();
     return !out.empty();
+}
+
+// Atomically write a cache file: write to a unique temp file, then rename over
+// the destination. Pages are served with an immutable cache header, so a torn
+// read (partial file seen mid-write) would be cached forever by the browser.
+// The unique temp name (pid + thread id) keeps concurrent renderers of the
+// same page from interleaving into one temp file.
+static bool write_file_atomic(const std::string& path, const void* data, std::streamsize size) {
+#ifdef _WIN32
+    long long pid = _getpid();
+#else
+    long long pid = getpid();
+#endif
+    auto tid = std::hash<std::thread::id>{}(std::this_thread::get_id());
+    auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+    std::string tmp = path + ".tmp." + std::to_string(pid) + "." + std::to_string(tid) +
+                      "." + std::to_string(stamp);
+    {
+        std::ofstream ofs(tmp, std::ios::binary | std::ios::trunc);
+        if (!ofs) return false;
+        ofs.write(static_cast<const char*>(data), size);
+        ofs.flush();
+        if (!ofs) {
+            ofs.close();
+            std::error_code ec;
+            fs::remove(tmp, ec);
+            return false;
+        }
+    }
+    std::error_code ec;
+    fs::rename(tmp, path, ec); // atomic replace on both POSIX and Windows
+    if (ec) {
+        std::error_code ec2;
+        fs::remove(tmp, ec2);
+        return false;
+    }
+    return true;
 }
 
 // Extract multipart boundary from Content-Type header
@@ -511,11 +555,15 @@ void register_file_routes(crow::SimpleApp& app, Database& db, FileStore& store, 
             width = cfg.render_width;
             height = h;
             fs::create_directories(dir);
-            std::ofstream ofs(render_cache_page_path(cfg, file_id, 1, width), std::ios::binary);
-            ofs.write(reinterpret_cast<const char*>(jpeg.data()), (std::streamsize)jpeg.size());
+            if (!write_file_atomic(render_cache_page_path(cfg, file_id, 1, width),
+                                   jpeg.data(), (std::streamsize)jpeg.size())) {
+                std::cerr << "[pages] cache write FAILED" << std::endl;
+            }
             std::cerr << "[pages] cache written" << std::endl;
-            std::ofstream mfs(meta_path);
-            mfs << nlohmann::json{{"pages", pages}, {"width", width}, {"height", height}}.dump();
+            auto meta = nlohmann::json{{"pages", pages}, {"width", width}, {"height", height}}.dump();
+            if (!write_file_atomic(meta_path, meta.data(), (std::streamsize)meta.size())) {
+                std::cerr << "[pages] meta write FAILED" << std::endl;
+            }
             std::cerr << "[pages] meta written" << std::endl;
         }
 
@@ -555,8 +603,10 @@ void register_file_routes(crow::SimpleApp& app, Database& db, FileStore& store, 
             }
             body.assign(jpeg.begin(), jpeg.end());
             fs::create_directories(render_cache_dir(cfg, file_id));
-            std::ofstream ofs(cache_path, std::ios::binary);
-            ofs.write(reinterpret_cast<const char*>(jpeg.data()), (std::streamsize)jpeg.size());
+            if (!write_file_atomic(cache_path, jpeg.data(), (std::streamsize)jpeg.size())) {
+                // Serving the rendered bytes still works; only the cache miss remains
+                std::cerr << "[page] cache write FAILED: " << cache_path << std::endl;
+            }
         }
 
         crow::response res(200, std::move(body));
