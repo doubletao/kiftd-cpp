@@ -37,7 +37,7 @@
         </label>
         <label class="btn btn-upload">
           Upload Folder
-          <input type="file" webkitdirectory @change="handleUpload" style="display:none" />
+          <input type="file" webkitdirectory multiple @change="handleUpload" style="display:none" />
         </label>
       </div>
     </div>
