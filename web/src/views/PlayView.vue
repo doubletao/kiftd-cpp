@@ -77,6 +77,7 @@ import { useRoute, useRouter } from 'vue-router'
 import Hls from 'hls.js'
 import { getFolder, getTranscodeConfig, getTranscodeStatus, submitTranscode, getPlayHistory, updatePlayHistory, deletePlayHistory, getTranscodeStreamUrl, getPreviewUrl, getLivePlaylistUrl } from '../api'
 import TranscodeDialog from '../components/TranscodeDialog.vue'
+import { naturalCompare } from '../utils/naturalCompare'
 
 const route = useRoute()
 const router = useRouter()
@@ -198,8 +199,8 @@ async function loadFolder() {
         needTranscodeCheck.push(f.id)
       }
     }
-    // Sort by name
-    vids.sort((a, b) => a.name.localeCompare(b.name))
+    // Sort by name (natural order: xxx1, xxx2, ..., xxx10)
+    vids.sort((a, b) => naturalCompare(a.name, b.name))
 
     // Batch fetch transcode statuses in parallel
     if (needTranscodeCheck.length > 0) {

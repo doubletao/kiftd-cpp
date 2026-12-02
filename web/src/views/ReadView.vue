@@ -132,6 +132,7 @@
 import { ref, computed, watch, onMounted, onBeforeUnmount, nextTick, reactive } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { getFolder, getReadHistory, updateReadHistory, getPdfPages, getPdfPageUrl } from '../api'
+import { naturalCompare } from '../utils/naturalCompare'
 
 const route = useRoute()
 const router = useRouter()
@@ -532,7 +533,7 @@ async function loadChapters() {
   const files: { id: string; name: string }[] = res.data.files || []
   chapters.value = files
     .filter(f => getExt(f.name) === 'pdf')
-    .sort((a, b) => a.name.localeCompare(b.name))
+    .sort((a, b) => naturalCompare(a.name, b.name))
 }
 
 async function loadRecordPage(): Promise<number> {

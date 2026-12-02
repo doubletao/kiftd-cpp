@@ -1,5 +1,6 @@
 #include "database.h"
 #include <algorithm>
+#include <cstring>
 #include <iostream>
 
 namespace kiftd {
@@ -8,6 +9,65 @@ static const char* safe_column_text(sqlite3_stmt* stmt, int col) {
     auto p = sqlite3_column_text(stmt, col);
     return p ? reinterpret_cast<const char*>(p) : "";
 }
+
+namespace {
+
+inline bool is_digit(unsigned char c) { return c >= '0' && c <= '9'; }
+
+// Natural ordering used by ORDER BY ... COLLATE KIFTD_NATURAL.
+// Splits both sides into digit-run / non-digit-run tokens and compares the
+// token sequences lexicographically:
+//   1. digit runs compare numerically (leading zeros stripped; length first,
+//      then bytes -- no integer conversion, so huge runs never overflow);
+//   2. equal values fall back to the raw digit text ("01" < "1"), which keeps
+//      the comparison deterministic and makes it a total order;
+//   3. a digit run sorts before a non-digit character;
+//   4. non-digit parts compare byte-wise (unsigned), matching SQLite's
+//      default BINARY order, i.e. code point order for UTF-8.
+// This is equivalent to "lexicographic order over tokens + a total order on
+// tokens", hence transitive, so SQLite's sort and pagination always agree.
+int natural_collation_compare(void*, int n1, const void* p1, int n2, const void* p2) {
+    auto a = static_cast<const unsigned char*>(p1);
+    auto b = static_cast<const unsigned char*>(p2);
+    int i = 0, j = 0;
+    while (i < n1 && j < n2) {
+        const bool da = is_digit(a[i]);
+        const bool db = is_digit(b[j]);
+        if (da && db) {
+            const int ai = i, bi = j;
+            while (i < n1 && is_digit(a[i])) ++i;
+            while (j < n2 && is_digit(b[j])) ++j;
+            // Skip leading zeros, keep the significant digits
+            int asi = ai, bsi = bi;
+            while (asi < i && a[asi] == '0') ++asi;
+            while (bsi < j && b[bsi] == '0') ++bsi;
+            const int alen = i - asi, blen = j - bsi;
+            if (alen != blen) return alen < blen ? -1 : 1;
+            if (alen > 0) {
+                const int c = std::memcmp(a + asi, b + bsi, alen);
+                if (c != 0) return c < 0 ? -1 : 1;
+            }
+            // Same numeric value -> compare raw digit text (deterministic)
+            const int ao = i - ai, bo = j - bi;
+            const int olen = std::min(ao, bo);
+            if (olen > 0) {
+                const int c = std::memcmp(a + ai, b + bi, olen);
+                if (c != 0) return c < 0 ? -1 : 1;
+            }
+            if (ao != bo) return ao < bo ? -1 : 1;
+        } else if (da != db) {
+            return da ? -1 : 1;
+        } else {
+            if (a[i] != b[j]) return a[i] < b[j] ? -1 : 1;
+            ++i;
+            ++j;
+        }
+    }
+    if (i == n1 && j == n2) return 0;
+    return i == n1 ? -1 : 1;
+}
+
+} // namespace
 
 Database::Database() = default;
 
@@ -21,6 +81,9 @@ bool Database::open(const std::string& path) {
         std::cerr << "SQLite open failed: " << sqlite3_errmsg(db_) << std::endl;
         db_ = nullptr;
         return false;
+    }
+    if (sqlite3_create_collation(db_, "KIFTD_NATURAL", SQLITE_UTF8, nullptr, natural_collation_compare) != SQLITE_OK) {
+        std::cerr << "Register KIFTD_NATURAL collation failed: " << sqlite3_errmsg(db_) << std::endl;
     }
     exec("PRAGMA journal_mode=WAL;");
     exec("PRAGMA foreign_keys=ON;");
@@ -237,9 +300,9 @@ std::vector<Folder> Database::get_subfolders(const std::string& parent_id) {
     std::vector<Folder> result;
     sqlite3_stmt* stmt = nullptr;
     if (parent_id.empty()) {
-        stmt = prepare("SELECT id, name, parent_id, creator, created_at FROM folders WHERE parent_id IS NULL AND id != '' ORDER BY name");
+        stmt = prepare("SELECT id, name, parent_id, creator, created_at FROM folders WHERE parent_id IS NULL AND id != '' ORDER BY name COLLATE KIFTD_NATURAL");
     } else {
-        stmt = prepare("SELECT id, name, parent_id, creator, created_at FROM folders WHERE parent_id = ? ORDER BY name");
+        stmt = prepare("SELECT id, name, parent_id, creator, created_at FROM folders WHERE parent_id = ? ORDER BY name COLLATE KIFTD_NATURAL");
     }
     if (!stmt) return result;
     if (!parent_id.empty()) {
@@ -437,7 +500,7 @@ FileRecord Database::get_file(const std::string& id) {
 std::vector<FileRecord> Database::get_files_in_folder(const std::string& folder_id) {
     std::lock_guard<std::recursive_mutex> lock(mutex_);
     std::vector<FileRecord> result;
-    auto stmt = prepare("SELECT id, name, size, disk_name, folder_id, creator, created_at FROM files WHERE folder_id = ? ORDER BY name");
+    auto stmt = prepare("SELECT id, name, size, disk_name, folder_id, creator, created_at FROM files WHERE folder_id = ? ORDER BY name COLLATE KIFTD_NATURAL");
     if (!stmt) return result;
     sqlite3_bind_text(stmt, 1, folder_id.c_str(), -1, SQLITE_TRANSIENT);
     while (sqlite3_step(stmt) == SQLITE_ROW) {
@@ -470,7 +533,7 @@ std::vector<FileRecord> Database::get_files_in_folder(const std::string& folder_
     }
     
     // Get paginated results
-    auto stmt = prepare("SELECT id, name, size, disk_name, folder_id, creator, created_at FROM files WHERE folder_id = ? ORDER BY name LIMIT ? OFFSET ?");
+    auto stmt = prepare("SELECT id, name, size, disk_name, folder_id, creator, created_at FROM files WHERE folder_id = ? ORDER BY name COLLATE KIFTD_NATURAL LIMIT ? OFFSET ?");
     if (!stmt) return result;
     sqlite3_bind_text(stmt, 1, folder_id.c_str(), -1, SQLITE_TRANSIENT);
     sqlite3_bind_int(stmt, 2, limit);
