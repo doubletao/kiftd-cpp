@@ -281,7 +281,7 @@ function prevPage() {
   if (mode.value === 'page') {
     if (currentPage.value > 1) setCurrentPage(currentPage.value - 1)
   } else {
-    scrollToPage(currentPage.value - 1)
+    scrollByPage(-1)
   }
 }
 
@@ -289,7 +289,7 @@ function nextPage() {
   if (mode.value === 'page') {
     if (currentPage.value < numPages.value) setCurrentPage(currentPage.value + 1)
   } else {
-    scrollToPage(currentPage.value + 1)
+    scrollByPage(1)
   }
 }
 
@@ -305,6 +305,13 @@ function scrollToPage(n: number, instant = false) {
   if (target > 1) armed.add(target - 1)
   if (target < numPages.value) armed.add(target + 1)
   container.scrollTo({ top: slot.offsetTop - 8, behavior: instant ? 'auto' : 'smooth' })
+}
+
+function scrollByPage(dir: 1 | -1) {
+  const container = scrollRef.value
+  if (!container) return
+  const h = slotEls.get(currentPage.value)?.offsetHeight ?? slotMinHeight(currentPage.value)
+  container.scrollBy({ top: dir * h, behavior: 'smooth' })
 }
 
 async function switchChapter(dir: number) {
@@ -503,20 +510,27 @@ function confirmJump() {
 
 // ---------- Keyboard ----------
 
+const ARROW_SCROLL_STEP = 16 // px — one Windows scrollbar line
+
 function onKeydown(e: KeyboardEvent) {
   if (jumpVisible.value) {
     if (e.key === 'Escape') jumpVisible.value = false
     return
   }
   if (loading.value || loadError.value) return
-  if (e.key === 'ArrowLeft') {
+  if (e.ctrlKey || e.altKey || e.metaKey) return // 保留浏览器快捷键（Alt+← 后退等）
+  if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
     e.preventDefault()
-    if (mode.value === 'page') prevPage()
-    else scrollToPage(currentPage.value - 1)
+    // 翻页模式不响应上下键；滚动模式按固定步长小幅滚动
+    if (mode.value !== 'scroll') return
+    const dir = e.key === 'ArrowDown' ? 1 : -1
+    scrollRef.value?.scrollBy({ top: dir * ARROW_SCROLL_STEP })
+  } else if (e.key === 'ArrowLeft') {
+    e.preventDefault()
+    prevPage()
   } else if (e.key === 'ArrowRight') {
     e.preventDefault()
-    if (mode.value === 'page') nextPage()
-    else scrollToPage(currentPage.value + 1)
+    nextPage()
   }
 }
 
