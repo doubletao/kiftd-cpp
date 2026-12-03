@@ -342,27 +342,52 @@ async function enterMode() {
   }
 }
 
+// Zoom reflows every slot (minHeight + img width) while the browser keeps
+// scrollTop at the same absolute px — that px then points at different
+// content, so the observer recomputes a bogus currentPage and the reading
+// position jumps. Anchor to the current page and restore its normalized
+// offset once the new layout is applied (all within one microtask, so the
+// IntersectionObserver only ever sees the final state).
+async function changeScale(mutate: () => void) {
+  const container = mode.value === 'scroll' ? scrollRef.value : pageRef.value
+  const anchor = mode.value === 'scroll'
+    ? slotEls.get(currentPage.value) ?? null
+    : (container?.querySelector('.page-img') as HTMLElement | null)
+  if (!container || !anchor) {
+    mutate()
+    return
+  }
+  const frac = (container.scrollTop - anchor.offsetTop) / (anchor.offsetHeight || 1)
+  mutate()
+  await nextTick()
+  container.scrollTop = anchor.offsetTop + frac * (anchor.offsetHeight || 1)
+}
+
 function zoomBy(delta: number) {
-  fitMode.value = 'none'
-  scale.value = clampScale(Math.min(MAX_SCALE, Math.max(MIN_SCALE, Math.round((scale.value + delta) * 10) / 10)))
+  void changeScale(() => {
+    fitMode.value = 'none'
+    scale.value = clampScale(Math.min(MAX_SCALE, Math.max(MIN_SCALE, Math.round((scale.value + delta) * 10) / 10)))
+  })
 }
 
 function fitTo(kind: FitMode) {
-  if (kind === 'none') {
-    fitMode.value = 'none'
-    scale.value = clampScale(1)
-  } else {
-    fitMode.value = kind
-    const el = mode.value === 'page' ? pageRef.value : scrollRef.value
-    if (!el) return
-    const pad = mode.value === 'page' ? 24 : 16
-    const w = el.clientWidth - pad * 2
-    const h = el.clientHeight - pad * 2
-    // Fit the page being viewed, not page 1 — documents can mix heights
-    const baseHFit = pageHeights.value[currentPage.value - 1] || baseH.value
-    const s = kind === 'width' ? w / baseW.value : h / baseHFit
-    scale.value = clampScale(Math.min(MAX_SCALE, Math.max(MIN_SCALE, Math.round(s * 100) / 100)))
-  }
+  void changeScale(() => {
+    if (kind === 'none') {
+      fitMode.value = 'none'
+      scale.value = clampScale(1)
+    } else {
+      fitMode.value = kind
+      const el = mode.value === 'page' ? pageRef.value : scrollRef.value
+      if (!el) return
+      const pad = mode.value === 'page' ? 24 : 16
+      const w = el.clientWidth - pad * 2
+      const h = el.clientHeight - pad * 2
+      // Fit the page being viewed, not page 1 — documents can mix heights
+      const baseHFit = pageHeights.value[currentPage.value - 1] || baseH.value
+      const s = kind === 'width' ? w / baseW.value : h / baseHFit
+      scale.value = clampScale(Math.min(MAX_SCALE, Math.max(MIN_SCALE, Math.round(s * 100) / 100)))
+    }
+  })
 }
 
 // ---------- Scroll mode page tracking ----------
