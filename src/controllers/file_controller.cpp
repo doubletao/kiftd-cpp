@@ -512,7 +512,7 @@ void register_file_routes(crow::SimpleApp& app, Database& db, FileStore& store, 
     });
 
     // GET /api/files/<string>/pages - page metadata for the image-based PDF reader.
-    // Opens the document, caches page count + first-page dimensions in meta.json.
+    // Caches page count + dimensions (page 1 + every page's height) in meta.json.
     CROW_ROUTE(app, "/api/files/<string>/pages")
         .methods("GET"_method)
     ([&db, &store, &cfg](const crow::request& req, const std::string& file_id) {
@@ -531,6 +531,8 @@ void register_file_routes(crow::SimpleApp& app, Database& db, FileStore& store, 
         std::string meta_path = dir + "/meta.json";
         std::string meta_raw;
         int pages = -1, width = cfg.render_width, height = 0;
+        nlohmann::json heights = nlohmann::json::array();
+        bool meta_dirty = false;
 
         if (read_file_bytes(meta_path, meta_raw)) {
             try {
@@ -538,6 +540,9 @@ void register_file_routes(crow::SimpleApp& app, Database& db, FileStore& store, 
                 pages = m.value("pages", -1);
                 width = m.value("width", cfg.render_width);
                 height = m.value("height", 0);
+                if (m.contains("heights") && m["heights"].is_array()) {
+                    heights = std::move(m["heights"]);
+                }
             } catch (...) { pages = -1; }
         }
 
@@ -560,15 +565,36 @@ void register_file_routes(crow::SimpleApp& app, Database& db, FileStore& store, 
                 std::cerr << "[pages] cache write FAILED" << std::endl;
             }
             std::cerr << "[pages] cache written" << std::endl;
-            auto meta = nlohmann::json{{"pages", pages}, {"width", width}, {"height", height}}.dump();
+            meta_dirty = true;
+        }
+
+        // Ensure per-page heights: missing (first open) or stale (old meta
+        // without heights, or page count changed) — bounds-only scan, cached
+        if (static_cast<int>(heights.size()) != pages) {
+            std::vector<int> hs;
+            int total = 0;
+            if (PdfRenderer::instance().page_sizes(path, width, hs, total) && total == pages) {
+                heights = hs;
+                meta_dirty = true;
+                std::cerr << "[pages] heights computed: " << hs.size() << std::endl;
+            } else {
+                std::cerr << "[pages] heights scan FAILED, serving without" << std::endl;
+                heights = nlohmann::json::array();
+            }
+        }
+
+        if (meta_dirty) {
+            auto meta = nlohmann::json{{"pages", pages}, {"width", width},
+                                       {"height", height}, {"heights", heights}}.dump();
+            fs::create_directories(dir);
             if (!write_file_atomic(meta_path, meta.data(), (std::streamsize)meta.size())) {
                 std::cerr << "[pages] meta write FAILED" << std::endl;
             }
-            std::cerr << "[pages] meta written" << std::endl;
         }
 
-        return crow::response(200, nlohmann::json{
-            {"pages", pages}, {"width", width}, {"height", height}}.dump());
+        auto res = nlohmann::json{{"pages", pages}, {"width", width}, {"height", height}};
+        if (!heights.empty()) res["heights"] = heights;
+        return crow::response(200, res.dump());
     });
 
     // GET /api/files/<string>/page/<int> - one rendered page as JPEG (cached on disk)

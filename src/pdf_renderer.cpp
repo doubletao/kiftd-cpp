@@ -111,4 +111,48 @@ bool PdfRenderer::render_page(const std::string& pdf_path, int page_no, int targ
     return ok;
 }
 
+bool PdfRenderer::page_sizes(const std::string& pdf_path, int target_width,
+                             std::vector<int>& heights_out, int& total_pages_out) {
+    std::lock_guard<std::mutex> lock(g_render_mutex);
+    fz_context* ctx = fz_new_context(nullptr, nullptr, FZ_STORE_DEFAULT);
+    if (!ctx) return false;
+
+    bool ok = false;
+    fz_try(ctx) {
+        fz_register_document_handlers(ctx);
+        auto t0 = std::chrono::steady_clock::now();
+        fz_document* doc = fz_open_document(ctx, pdf_path.c_str());
+        int total = fz_count_pages(ctx, doc);
+        total_pages_out = total;
+        if (total <= 0) { fz_throw(ctx, FZ_ERROR_GENERIC, "no pages"); }
+
+        heights_out.clear();
+        heights_out.reserve(total);
+        for (int i = 0; i < total; ++i) {
+            fz_page* page = fz_load_page(ctx, doc, i);
+            // Same bounds math as render_page: zoom from page width, then
+            // round the transformed rect — matches the rendered pixmap height.
+            fz_rect bounds = fz_bound_page(ctx, page);
+            float pw = bounds.x1 - bounds.x0;
+            float zoom = (pw > 0) ? (float)target_width / pw : 1.0f;
+            fz_irect area = fz_round_rect(fz_transform_rect(bounds, fz_scale(zoom, zoom)));
+            heights_out.push_back(area.y1 - area.y0);
+            fz_drop_page(ctx, page);
+        }
+        std::cerr << "[pdf] page_sizes pages=" << total
+                  << " scan=" << ms_since(t0) << "ms" << std::endl;
+        ok = true;
+        fz_drop_document(ctx, doc);
+    }
+    fz_catch(ctx) {
+        std::cerr << "[pdf] page_sizes exception: ";
+        fz_report_error(ctx);
+        std::cerr << std::endl;
+        ok = false;
+        heights_out.clear();
+    }
+    fz_drop_context(ctx);
+    return ok;
+}
+
 } // namespace kiftd

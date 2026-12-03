@@ -23,6 +23,14 @@ public:
                      std::vector<unsigned char>& jpeg_out, int& total_pages_out,
                      int& height_out);
 
+    // Pixel height of every page at the given render width, using the same
+    // bounds math as render_page so values match the cached JPEGs exactly.
+    // Returns false on failure. total_pages_out receives the document page
+    // count. Requires no rendering/encoding — a bounds-only scan (~0.5s for
+    // 8k pages), intended to run once per file and persist in meta.json.
+    bool page_sizes(const std::string& pdf_path, int target_width,
+                    std::vector<int>& heights_out, int& total_pages_out);
+
 private:
     PdfRenderer() = default;
 };

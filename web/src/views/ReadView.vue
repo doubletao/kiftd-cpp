@@ -41,7 +41,7 @@
           class="page-slot"
           :data-page="n"
           :ref="el => setSlot(n, el)"
-          :style="{ minHeight: slotHeight + 'px' }"
+          :style="{ minHeight: slotMinHeight(n) + 'px' }"
         >
           <img
             v-if="armed.has(n)"
@@ -158,7 +158,8 @@ const scale = ref(1)
 const fitMode = ref<FitMode>('none')
 const currentPage = ref(1)
 const baseW = ref(1400)  // rendered page width in px (from server meta)
-const baseH = ref(1960)  // page-1 height at that width
+const baseH = ref(1960)  // page-1 height at that width (fallback)
+const pageHeights = ref<number[]>([])  // every page's height at baseW (may be empty)
 
 // Toolbar
 const toolbarVisible = ref(false)
@@ -175,7 +176,15 @@ const scrollRef = ref<HTMLElement | null>(null)
 const pageRef = ref<HTMLElement | null>(null)
 const slotEls = new Map<number, HTMLElement>()
 
-const slotHeight = computed(() => Math.floor(baseH.value * scale.value))
+const slotMinHeight = (n: number): number => {
+  const h = pageHeights.value[n - 1] || baseH.value
+  // <img> is clamped to the container width (max-width:100% +
+  // overflow-x:hidden) — mirror that clamp so zooming past fit-width
+  // doesn't leave an empty strip below each page
+  const avail = scrollRef.value?.clientWidth || 0
+  const eff = avail > 0 ? Math.min(scale.value, avail / baseW.value) : scale.value
+  return Math.floor(h * eff)
+}
 const displayWidth = computed(() => Math.floor(baseW.value * scale.value))
 
 // Progress reporting
@@ -193,7 +202,12 @@ function clampScale(s: number): number {
   const n = numPages.value
   if (n <= 0 || !baseH.value) return s
   const overhead = 12 * n + 124 // inter-slot gaps + container padding
-  const byBudget = (MAX_SCROLL_PX - overhead) / (baseH.value * n)
+  // Prefer the real sum of per-page heights; mixed-height documents otherwise
+  // get mis-clamped by the page-1-height approximation
+  const totalH = pageHeights.value.length === n
+    ? pageHeights.value.reduce((a, b) => a + b, 0)
+    : baseH.value * n
+  const byBudget = (MAX_SCROLL_PX - overhead) / totalH
   return Math.min(s, Math.max(MIN_SCALE, byBudget))
 }
 
@@ -337,7 +351,9 @@ function fitTo(kind: FitMode) {
     const pad = mode.value === 'page' ? 24 : 16
     const w = el.clientWidth - pad * 2
     const h = el.clientHeight - pad * 2
-    const s = kind === 'width' ? w / baseW.value : h / baseH.value
+    // Fit the page being viewed, not page 1 — documents can mix heights
+    const baseHFit = pageHeights.value[currentPage.value - 1] || baseH.value
+    const s = kind === 'width' ? w / baseW.value : h / baseHFit
     scale.value = clampScale(Math.min(MAX_SCALE, Math.max(MIN_SCALE, Math.round(s * 100) / 100)))
   }
 }
@@ -554,14 +570,18 @@ async function loadPdf(initialPage: number) {
   slotEls.clear()
   armed.clear()
   imgRetried.clear()
+  pageHeights.value = []
 
   try {
     const res = await getPdfPages(fileId.value)
-    const meta = res.data as { pages: number; width: number; height: number }
+    const meta = res.data as { pages: number; width: number; height: number; heights?: number[] }
     if (destroyed) return
     numPages.value = meta.pages
     baseW.value = meta.width
     baseH.value = meta.height || Math.round(meta.width * 1.4)
+    pageHeights.value = Array.isArray(meta.heights) && meta.heights.length === meta.pages
+      ? meta.heights
+      : []
     currentPage.value = Math.min(Math.max(1, initialPage), numPages.value)
 
     // Containers are v-else-if'd on `loading` — flip the flag and wait a
@@ -572,6 +592,9 @@ async function loadPdf(initialPage: number) {
     // Default to fit-width so phones show the full page immediately
     if (fitMode.value === 'none' || fitMode.value === 'width') fitTo('width')
     scale.value = clampScale(scale.value)
+    // Scale changed → minHeight styles need a re-render before offsetTop
+    // measurements, otherwise the initial jump lands on the pre-fit layout.
+    await nextTick()
     if (mode.value === 'scroll') {
       setupObserver()
       const slot = slotEls.get(currentPage.value)
