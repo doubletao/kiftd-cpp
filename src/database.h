@@ -90,6 +90,7 @@ public:
     Folder get_folder(const std::string& id);
     std::vector<Folder> get_subfolders(const std::string& parent_id);
     bool rename_folder(const std::string& id, const std::string& new_name);
+    bool move_folder(const std::string& id, const std::string& parent_id);
     bool delete_folder(const std::string& id);
     std::vector<std::string> get_all_disk_names_in_folder(const std::string& id);
     std::vector<std::string> get_all_file_ids_in_folder(const std::string& id);
@@ -103,6 +104,7 @@ public:
     std::vector<FileRecord> get_files_in_folder(const std::string& folder_id);
     std::vector<FileRecord> get_files_in_folder(const std::string& folder_id, int offset, int limit, int64_t& total);
     bool rename_file(const std::string& id, const std::string& new_name);
+    bool move_file(const std::string& id, const std::string& folder_id);
     bool delete_file(const std::string& id);
 
     // Shares

@@ -48,7 +48,7 @@ GET /api/auth/me
 |------|------|------|
 | GET | `/api/folders/:id` | 获取文件夹内容（子文件夹+文件列表） |
 | POST | `/api/folders` | 创建文件夹 |
-| PUT | `/api/folders/:id` | 重命名文件夹 |
+| PUT | `/api/folders/:id` | 重命名/移动文件夹（body 可含 `name`、`parent_id`） |
 | DELETE | `/api/folders/:id` | 删除文件夹（递归） |
 
 根文件夹 ID 为 `root` 或空字符串。
@@ -90,7 +90,7 @@ GET /api/auth/me
 | POST | `/api/files/upload` | 上传文件（multipart） |
 | GET | `/api/files/:id/download` | 下载文件 |
 | GET | `/api/files/:id/preview` | 预览文件（文本/图片/视频） |
-| PUT | `/api/files/:id` | 重命名文件 |
+| PUT | `/api/files/:id` | 重命名/移动文件（body 可含 `name`、`folder_id`） |
 | DELETE | `/api/files/:id` | 删除文件 |
 
 ---

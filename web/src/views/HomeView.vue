@@ -85,7 +85,7 @@
             <td>{{ folder.creator }}</td>
             <td>{{ folder.created_at }}</td>
             <td class="actions-cell">
-              <button class="btn-sm" @click="renameFolderPrompt(folder)">Rename</button>
+              <button class="btn-sm" @click="openMoveDialog('folder', folder)">Move</button>
               <button class="btn-sm btn-danger" @click="removeFolder(folder.id)">Delete</button>
             </td>
           </tr>
@@ -112,7 +112,7 @@
               <button v-if="getTranscodeStatusForFile(file.id) === 'failed'" class="btn-sm btn-danger" @click="openTranscodeDialog(file)">Failed</button>
               <button class="btn-sm" @click="download(file.id, file.name)">Download</button>
               <button class="btn-sm" @click="shareFile(file.id)">Share</button>
-              <button class="btn-sm" @click="renameFilePrompt(file)">Rename</button>
+              <button class="btn-sm" @click="openMoveDialog('file', file)">Move</button>
               <button class="btn-sm btn-danger" @click="removeFile(file.id)">Delete</button>
             </td>
           </tr>
@@ -144,6 +144,17 @@
       @submit="handleTranscodeSubmit"
     />
 
+    <!-- Move dialog (rename + move, mv-style) -->
+    <MoveDialog
+      :visible="showMoveDialog"
+      :kind="moveKind"
+      :id="moveItemId"
+      :name="moveItemName"
+      :parent-id="currentFolderId"
+      @close="showMoveDialog = false"
+      @moved="loadFolder(currentFolderId)"
+    />
+
     <!-- Drop overlay -->
     <div v-if="dragging" class="drop-overlay">
       <div class="drop-hint">
@@ -158,9 +169,10 @@
 import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useUserStore } from '../stores/user'
-import { getFolder, createFolder, renameFolder, deleteFolder, uploadFile, downloadFile, renameFile, deleteFile, createShare, getTranscodeConfig, submitTranscode, getTranscodeStatus, deleteTranscode, getPlayHistory, updatePlayHistory } from '../api'
+import { getFolder, createFolder, deleteFolder, uploadFile, downloadFile, deleteFile, createShare, getTranscodeConfig, submitTranscode, getTranscodeStatus, deleteTranscode, getPlayHistory, updatePlayHistory } from '../api'
 import FilePreview from '../components/FilePreview.vue'
 import TranscodeDialog from '../components/TranscodeDialog.vue'
+import MoveDialog from '../components/MoveDialog.vue'
 
 const route = useRoute()
 const router = useRouter()
@@ -173,6 +185,12 @@ const breadcrumb = ref<any[]>([])
 
 const showNewFolder = ref(false)
 const newFolderName = ref('')
+
+// Move dialog
+const showMoveDialog = ref(false)
+const moveKind = ref<'file' | 'folder'>('file')
+const moveItemId = ref('')
+const moveItemName = ref('')
 
 const uploading = ref(false)
 const uploadProgress = ref(0)
@@ -553,16 +571,11 @@ async function shareFile(fileId: string) {
   }
 }
 
-async function renameFolderPrompt(folder: any) {
-  const name = prompt('New name:', folder.name)
-  if (name && name !== folder.name) {
-    try {
-      await renameFolder(folder.id, name)
-      loadFolder(currentFolderId.value)
-    } catch (e: any) {
-      alert(e.response?.data?.error || 'Rename failed')
-    }
-  }
+function openMoveDialog(kind: 'file' | 'folder', item: any) {
+  moveKind.value = kind
+  moveItemId.value = item.id
+  moveItemName.value = item.name
+  showMoveDialog.value = true
 }
 
 async function removeFolder(id: string) {
@@ -572,18 +585,6 @@ async function removeFolder(id: string) {
     loadFolder(currentFolderId.value)
   } catch (e: any) {
     alert(e.response?.data?.error || 'Delete failed')
-  }
-}
-
-async function renameFilePrompt(file: any) {
-  const name = prompt('New name:', file.name)
-  if (name && name !== file.name) {
-    try {
-      await renameFile(file.id, name)
-      loadFolder(currentFolderId.value)
-    } catch (e: any) {
-      alert(e.response?.data?.error || 'Rename failed')
-    }
   }
 }
 

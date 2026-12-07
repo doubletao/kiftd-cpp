@@ -47,8 +47,8 @@ export const getFolder = (id: string, pageSize?: number) =>
 export const createFolder = (name: string, parentId: string) =>
   api.post('/folders', { name, parent_id: parentId })
 
-export const renameFolder = (id: string, name: string) =>
-  api.put(`/folders/${id}`, { name })
+export const mvFolder = (id: string, name: string, parentId: string) =>
+  api.put(`/folders/${id}`, { name, parent_id: parentId })
 
 export const deleteFolder = (id: string) => api.delete(`/folders/${id}`)
 
@@ -71,8 +71,8 @@ export const downloadFile = (id: string, name: string) => {
   a.click()
 }
 
-export const renameFile = (id: string, name: string) =>
-  api.put(`/files/${id}`, { name })
+export const mvFile = (id: string, name: string, folderId: string) =>
+  api.put(`/files/${id}`, { name, folder_id: folderId })
 
 export const deleteFile = (id: string) => api.delete(`/files/${id}`)
 

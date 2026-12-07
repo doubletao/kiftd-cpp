@@ -642,7 +642,7 @@ void register_file_routes(crow::SimpleApp& app, Database& db, FileStore& store, 
         return res;
     });
 
-    // PUT /api/files/<string> - rename file
+    // PUT /api/files/<string> - rename and/or move file
     CROW_ROUTE(app, "/api/files/<string>")
         .methods("PUT"_method)
     ([&db, &cfg](const crow::request& req, const std::string& file_id) {
@@ -650,18 +650,38 @@ void register_file_routes(crow::SimpleApp& app, Database& db, FileStore& store, 
         if (user.empty()) return crow::response(401, R"({"error":"not logged in"})");
 
         auto body = nlohmann::json::parse(req.body, nullptr, false);
-        if (body.is_discarded() || !body.contains("name")) {
+        if (body.is_discarded() || (!body.contains("name") && !body.contains("folder_id"))) {
             return crow::response(400, R"({"error":"invalid request"})");
         }
-
-        std::string new_name = body["name"].get<std::string>();
-        if (new_name.empty()) return crow::response(400, R"({"error":"name required"})");
 
         auto file = db.get_file(file_id);
         if (file.id.empty()) return crow::response(404, R"({"error":"file not found"})");
 
-        if (!db.rename_file(file_id, new_name)) {
+        std::string new_name;
+        if (body.contains("name")) {
+            new_name = body["name"].get<std::string>();
+            if (new_name.empty()) return crow::response(400, R"({"error":"name required"})");
+        }
+
+        // Validate target folder before touching any record
+        bool has_target = body.contains("folder_id");
+        std::string target;
+        if (has_target) {
+            target = body["folder_id"].get<std::string>();
+            if (target == "root") target.clear();
+
+            if (!target.empty()) {
+                auto folder = db.get_folder(target);
+                if (folder.id.empty()) return crow::response(404, R"({"error":"folder not found"})");
+            }
+        }
+
+        if (!new_name.empty() && !db.rename_file(file_id, new_name)) {
             return crow::response(500, R"({"error":"rename failed"})");
+        }
+
+        if (has_target && !db.move_file(file_id, target)) {
+            return crow::response(500, R"({"error":"move failed"})");
         }
 
         return crow::response(200, R"({"ok":true})");

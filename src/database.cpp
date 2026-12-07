@@ -333,6 +333,22 @@ bool Database::rename_folder(const std::string& id, const std::string& new_name)
     return ok;
 }
 
+bool Database::move_folder(const std::string& id, const std::string& parent_id) {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    // Root is stored as NULL (get_subfolders relies on "parent_id IS NULL")
+    auto stmt = prepare("UPDATE folders SET parent_id = ? WHERE id = ?");
+    if (!stmt) return false;
+    if (parent_id.empty()) {
+        sqlite3_bind_null(stmt, 1);
+    } else {
+        sqlite3_bind_text(stmt, 1, parent_id.c_str(), -1, SQLITE_TRANSIENT);
+    }
+    sqlite3_bind_text(stmt, 2, id.c_str(), -1, SQLITE_TRANSIENT);
+    bool ok = sqlite3_step(stmt) == SQLITE_DONE;
+    sqlite3_finalize(stmt);
+    return ok;
+}
+
 bool Database::delete_folder(const std::string& id) {
     std::lock_guard<std::recursive_mutex> lock(mutex_);
     // Delete all files in this folder first (just DB records, disk cleanup done separately)
@@ -558,6 +574,18 @@ bool Database::rename_file(const std::string& id, const std::string& new_name) {
     auto stmt = prepare("UPDATE files SET name = ? WHERE id = ?");
     if (!stmt) return false;
     sqlite3_bind_text(stmt, 1, new_name.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 2, id.c_str(), -1, SQLITE_TRANSIENT);
+    bool ok = sqlite3_step(stmt) == SQLITE_DONE;
+    sqlite3_finalize(stmt);
+    return ok;
+}
+
+bool Database::move_file(const std::string& id, const std::string& folder_id) {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    // Root is stored as '' (files.folder_id is NOT NULL)
+    auto stmt = prepare("UPDATE files SET folder_id = ? WHERE id = ?");
+    if (!stmt) return false;
+    sqlite3_bind_text(stmt, 1, folder_id.c_str(), -1, SQLITE_TRANSIENT);
     sqlite3_bind_text(stmt, 2, id.c_str(), -1, SQLITE_TRANSIENT);
     bool ok = sqlite3_step(stmt) == SQLITE_DONE;
     sqlite3_finalize(stmt);

@@ -129,7 +129,7 @@ void register_folder_routes(crow::SimpleApp& app, Database& db, FileStore& store
         return crow::response(201, nlohmann::json{{"id", f.id}, {"name", f.name}}.dump());
     });
 
-    // PUT /api/folders/<string> - rename folder
+    // PUT /api/folders/<string> - rename and/or move folder
     CROW_ROUTE(app, "/api/folders/<string>")
         .methods("PUT"_method)
     ([&db, &secret_key](const crow::request& req, const std::string& folder_id) {
@@ -137,18 +137,57 @@ void register_folder_routes(crow::SimpleApp& app, Database& db, FileStore& store
         if (user.empty()) return crow::response(401, R"({"error":"not logged in"})");
 
         auto body = nlohmann::json::parse(req.body, nullptr, false);
-        if (body.is_discarded() || !body.contains("name")) {
+        if (body.is_discarded() || (!body.contains("name") && !body.contains("parent_id"))) {
             return crow::response(400, R"({"error":"invalid request"})");
         }
-
-        std::string new_name = body["name"].get<std::string>();
-        if (new_name.empty()) return crow::response(400, R"({"error":"name required"})");
 
         auto folder = db.get_folder(folder_id);
         if (folder.id.empty()) return crow::response(404, R"({"error":"folder not found"})");
 
-        if (!db.rename_folder(folder_id, new_name)) {
+        std::string new_name;
+        if (body.contains("name")) {
+            new_name = body["name"].get<std::string>();
+            if (new_name.empty()) return crow::response(400, R"({"error":"name required"})");
+        }
+
+        // Validate target before touching any record
+        bool has_target = body.contains("parent_id");
+        std::string target;
+        if (has_target) {
+            target = body["parent_id"].get<std::string>();
+            if (target == "root") target.clear();
+
+            if (!target.empty()) {
+                auto parent = db.get_folder(target);
+                if (parent.id.empty()) return crow::response(404, R"({"error":"parent not found"})");
+            }
+
+            // Reject moving into itself or one of its descendants (cycle guard)
+            if (!target.empty()) {
+                auto ancestors = db.get_folder_ancestors(target);
+                for (auto& a : ancestors) {
+                    if (a.id == folder_id) {
+                        return crow::response(400, R"({"error":"cannot move folder into itself"})");
+                    }
+                }
+            }
+
+            // Same duplicate-name rule as create_folder
+            std::string effective_name = new_name.empty() ? folder.name : new_name;
+            auto siblings = db.get_subfolders(target);
+            for (auto& s : siblings) {
+                if (s.name == effective_name && s.id != folder_id) {
+                    return crow::response(409, R"({"error":"folder name already exists"})");
+                }
+            }
+        }
+
+        if (!new_name.empty() && !db.rename_folder(folder_id, new_name)) {
             return crow::response(500, R"({"error":"rename failed"})");
+        }
+
+        if (has_target && !db.move_folder(folder_id, target)) {
+            return crow::response(500, R"({"error":"move failed"})");
         }
 
         return crow::response(200, R"({"ok":true})");
