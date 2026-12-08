@@ -107,8 +107,17 @@ export const getLivePlaylistUrl = (id: string, startSegment?: number) => {
 
 export const getTranscodeTasks = () => api.get('/transcode/tasks')
 
-export const reorderTranscodeTask = (fileId: string, direction: number) =>
-  api.put('/transcode/tasks/reorder', { file_id: fileId, direction })
+export const reorderTranscodeTask = (key: string, direction: number) =>
+  api.put('/transcode/tasks/reorder', { key, direction })
+
+// Folder zip
+export const submitFolderZip = (folderId: string) => api.post(`/folders/${folderId}/zip`)
+
+export const getFolderZipStatus = (folderId: string) => api.get(`/folders/${folderId}/zip/status`)
+
+export const getFolderZipUrl = (folderId: string) => `/api/folders/${folderId}/zip/download`
+
+export const deleteFolderZip = (folderId: string) => api.delete(`/folders/${folderId}/zip`)
 
 // Play History
 export const getPlayHistory = () => api.get('/play-history')

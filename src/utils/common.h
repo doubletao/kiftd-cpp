@@ -14,6 +14,9 @@ std::string get_user(const crow::request& req, const std::string& secret_key);
 // MIME类型映射
 std::string get_content_type(const std::string& filename);
 
+// RFC 5987 Content-Disposition value for UTF-8 filenames
+std::string content_disposition_attachment(const std::string& filename);
+
 // Windows encoding conversion
 #ifdef _WIN32
 #include <windows.h>

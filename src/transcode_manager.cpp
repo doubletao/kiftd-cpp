@@ -1,5 +1,6 @@
 #include "transcode_manager.h"
 #include "utils/common.h"
+#include "utils/zip_writer.h"
 #include <filesystem>
 #include <iostream>
 #include <algorithm>
@@ -18,8 +19,34 @@ namespace fs = std::filesystem;
 
 namespace kiftd {
 
-TranscodeManager::TranscodeManager(const Config& cfg, const std::string& files_dir)
-    : cfg_(cfg), files_dir_(files_dir) {}
+static std::string zip_task_key(const std::string& folder_id) {
+    return "zip:" + folder_id;
+}
+
+// Recursively build archive entries for a folder subtree.
+// `rel_prefix` is the path inside the archive ("" for the top folder itself).
+static void collect_entries(Database& db, FileStore& store,
+                            const std::string& folder_id, const std::string& rel_prefix,
+                            std::vector<ZipEntry>& entries) {
+    for (auto& f : db.get_files_in_folder(folder_id)) {
+        ZipEntry e;
+        e.source_path = store.get_path(f.disk_name);
+        e.entry_name = rel_prefix + "/" + f.name;
+        entries.push_back(std::move(e));
+    }
+
+    for (auto& sub : db.get_subfolders(folder_id)) {
+        std::string sub_prefix = rel_prefix + "/" + sub.name;
+        ZipEntry dir;
+        dir.is_dir = true;
+        dir.entry_name = sub_prefix + "/";
+        entries.push_back(std::move(dir));
+        collect_entries(db, store, sub.id, sub_prefix, entries);
+    }
+}
+
+TranscodeManager::TranscodeManager(const Config& cfg, Database& db, FileStore& store)
+    : cfg_(cfg), db_(db), store_(store) {}
 
 TranscodeManager::~TranscodeManager() {
     stop();
@@ -60,6 +87,8 @@ bool TranscodeManager::submit(const std::string& file_id, const std::string& inp
     }
 
     TranscodeTask task;
+    task.kind = TaskKind::Video;
+    task.key = file_id;
     task.file_id = file_id;
     task.input_path = input_path;
     task.cache_path = cache_path;
@@ -75,9 +104,51 @@ bool TranscodeManager::submit(const std::string& file_id, const std::string& inp
     return true;
 }
 
+bool TranscodeManager::submit_zip(const std::string& folder_id, const std::string& folder_name,
+                                  const std::string& archive_path) {
+    std::lock_guard<std::mutex> lock(mutex_);
+
+    std::string key = zip_task_key(folder_id);
+    auto it = tasks_.find(key);
+    if (it != tasks_.end()) {
+        auto s = it->second.status;
+        if (s == TaskStatus::Pending || s == TaskStatus::Transcoding) {
+            return false;
+        }
+        tasks_.erase(it);
+    }
+
+    TranscodeTask task;
+    task.kind = TaskKind::Zip;
+    task.key = key;
+    task.folder_id = folder_id;
+    task.folder_name = folder_name;
+    task.cache_path = archive_path;
+    task.status = TaskStatus::Pending;
+
+    tasks_[key] = task;
+    queue_.push_back(task);
+    cv_.notify_one();
+    return true;
+}
+
 std::string TranscodeManager::get_status(const std::string& file_id) const {
     std::lock_guard<std::mutex> lock(mutex_);
     auto it = tasks_.find(file_id);
+    if (it != tasks_.end()) {
+        switch (it->second.status) {
+            case TaskStatus::Pending: return "pending";
+            case TaskStatus::Transcoding: return "transcoding";
+            case TaskStatus::Done: return "done";
+            case TaskStatus::Failed: return "failed";
+        }
+    }
+    return "none";
+}
+
+std::string TranscodeManager::get_zip_status(const std::string& folder_id) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto it = tasks_.find(zip_task_key(folder_id));
     if (it != tasks_.end()) {
         switch (it->second.status) {
             case TaskStatus::Pending: return "pending";
@@ -125,6 +196,46 @@ bool TranscodeManager::cancel(const std::string& file_id) {
     return true;
 }
 
+bool TranscodeManager::cancel_zip(const std::string& folder_id) {
+    std::lock_guard<std::mutex> lock(mutex_);
+
+    std::string key = zip_task_key(folder_id);
+    auto it = tasks_.find(key);
+    if (it == tasks_.end()) return false;
+
+    auto status = it->second.status;
+    if (status != TaskStatus::Pending && status != TaskStatus::Transcoding) {
+        return false;
+    }
+
+    std::string archive_path = it->second.cache_path;
+    cancelled_.insert(key);
+    tasks_.erase(it);
+
+    // A zipping worker notices the flag between 64 KB chunks and removes the .part file
+    std::error_code ec;
+    fs::remove(archive_path + ".part", ec);
+    fs::remove(archive_path, ec);
+    return true;
+}
+
+bool TranscodeManager::delete_zip_cache(const std::string& folder_id, const std::string& archive_path) {
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        std::string key = zip_task_key(folder_id);
+        auto it = tasks_.find(key);
+        if (it != tasks_.end() &&
+            (it->second.status == TaskStatus::Pending || it->second.status == TaskStatus::Transcoding)) {
+            return false;
+        }
+        tasks_.erase(key);
+    }
+    std::error_code ec;
+    fs::remove(archive_path, ec);
+    fs::remove(archive_path + ".part", ec);
+    return true;
+}
+
 bool TranscodeManager::delete_cache(const std::string& cache_path) {
     std::error_code ec;
     return fs::remove_all(fs::path(cache_path).parent_path(), ec) > 0;
@@ -152,12 +263,12 @@ std::vector<TranscodeTask> TranscodeManager::get_all_tasks() const {
     return result;
 }
 
-bool TranscodeManager::reorder_task(const std::string& file_id, int direction) {
+bool TranscodeManager::reorder_task(const std::string& task_key, int direction) {
     std::lock_guard<std::mutex> lock(mutex_);
 
     // Find the task in the queue
     auto it = std::find_if(queue_.begin(), queue_.end(),
-        [&](const TranscodeTask& t) { return t.file_id == file_id; });
+        [&](const TranscodeTask& t) { return t.key == task_key; });
 
     if (it == queue_.end()) return false;
 
@@ -186,28 +297,68 @@ void TranscodeManager::worker_loop() {
             queue_.pop_front();
 
             // Skip cancelled tasks
-            if (cancelled_.count(task.file_id)) {
-                cancelled_.erase(task.file_id);
+            if (cancelled_.count(task.key)) {
+                cancelled_.erase(task.key);
                 continue;
             }
         }
 
         {
             std::lock_guard<std::mutex> lock(mutex_);
-            tasks_[task.file_id].status = TaskStatus::Transcoding;
+            tasks_[task.key].status = TaskStatus::Transcoding;
         }
 
-        run_task(task);
+        if (task.kind == TaskKind::Zip) {
+            run_zip_task(task);
+        } else {
+            run_task(task);
+        }
 
         {
             std::lock_guard<std::mutex> lock(mutex_);
             // If cancelled during execution, don't update task status
-            if (cancelled_.count(task.file_id)) {
-                cancelled_.erase(task.file_id);
+            if (cancelled_.count(task.key)) {
+                cancelled_.erase(task.key);
             } else {
-                tasks_[task.file_id] = task;
+                tasks_[task.key] = task;
             }
         }
+    }
+}
+
+bool TranscodeManager::is_cancelled(const std::string& key) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return cancelled_.count(key) > 0;
+}
+
+void TranscodeManager::run_zip_task(TranscodeTask& task) {
+    std::vector<ZipEntry> entries;
+    std::string root_name = task.folder_name.empty() ? "root" : task.folder_name;
+    if (task.folder_id.empty()) {
+        collect_entries(db_, store_, "", root_name, entries);
+    } else {
+        // Include the folder itself as the archive root
+        ZipEntry dir;
+        dir.is_dir = true;
+        dir.entry_name = root_name + "/";
+        entries.push_back(std::move(dir));
+        collect_entries(db_, store_, task.folder_id, root_name, entries);
+    }
+
+    std::cout << "[Zip] " << task.key << " (" << entries.size() << " entries) -> "
+              << task.cache_path << std::endl;
+
+    std::string error;
+    bool ok = write_zip_archive(task.cache_path, entries,
+                                [this, &task] { return is_cancelled(task.key); }, error);
+
+    if (!ok) {
+        task.status = TaskStatus::Failed;
+        task.error = error == "cancelled" ? "cancelled" : error;
+        std::cerr << "[Zip] " << task.key << " FAILED: " << error << std::endl;
+    } else {
+        task.status = TaskStatus::Done;
+        std::cout << "[Zip] " << task.key << " DONE" << std::endl;
     }
 }
 
@@ -243,14 +394,14 @@ void TranscodeManager::run_task(TranscodeTask& task) {
 
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        processes_[task.file_id] = pi.hProcess;
+        processes_[task.key] = pi.hProcess;
     }
 
     WaitForSingleObject(pi.hProcess, INFINITE);
 
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        processes_.erase(task.file_id);
+        processes_.erase(task.key);
     }
 
     DWORD exit_code = 0;

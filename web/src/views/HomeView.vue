@@ -11,7 +11,7 @@
       </div>
       <div class="header-right">
         <router-link to="/play-history" class="nav-link">Play History</router-link>
-        <router-link to="/transcode-tasks" class="nav-link">Transcode Tasks</router-link>
+        <router-link to="/transcode-tasks" class="nav-link">Tasks</router-link>
         <router-link to="/shares" class="nav-link">My Shares</router-link>
         <router-link v-if="userStore.isAdmin" to="/admin" class="nav-link">Admin</router-link>
         <router-link to="/settings" class="nav-link">Settings</router-link>
@@ -85,6 +85,14 @@
             <td>{{ folder.creator }}</td>
             <td>{{ folder.created_at }}</td>
             <td class="actions-cell">
+              <button v-if="getZipStatus(folder.id) === 'none' || getZipStatus(folder.id) === 'failed'"
+                      class="btn-sm btn-zip" @click="submitZip(folder)">Zip</button>
+              <button v-if="getZipStatus(folder.id) === 'pending'" class="btn-sm btn-cancel" @click="cancelZip(folder.id)">Queued ✕</button>
+              <button v-if="getZipStatus(folder.id) === 'transcoding'" class="btn-sm btn-cancel" @click="cancelZip(folder.id)">Zipping ✕</button>
+              <template v-if="getZipStatus(folder.id) === 'done'">
+                <a class="btn-sm" :href="getFolderZipUrl(folder.id)">Download</a>
+                <button class="btn-sm btn-danger" @click="removeZipCache(folder.id)">Del Cache</button>
+              </template>
               <button class="btn-sm" @click="openMoveDialog('folder', folder)">Move</button>
               <button class="btn-sm btn-danger" @click="removeFolder(folder.id)">Delete</button>
             </td>
@@ -169,7 +177,8 @@
 import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useUserStore } from '../stores/user'
-import { getFolder, createFolder, deleteFolder, uploadFile, downloadFile, deleteFile, createShare, getTranscodeConfig, submitTranscode, getTranscodeStatus, deleteTranscode, getPlayHistory, updatePlayHistory } from '../api'
+import { getFolder, createFolder, deleteFolder, uploadFile, downloadFile, deleteFile, createShare, getTranscodeConfig, submitTranscode, getTranscodeStatus, deleteTranscode, getPlayHistory, updatePlayHistory,
+  submitFolderZip, getFolderZipStatus, getFolderZipUrl, deleteFolderZip } from '../api'
 import FilePreview from '../components/FilePreview.vue'
 import TranscodeDialog from '../components/TranscodeDialog.vue'
 import MoveDialog from '../components/MoveDialog.vue'
@@ -217,6 +226,10 @@ interface PlayHistoryItem {
   preset?: string; audio_index?: number; subtitle_index?: number; external_subtitle_path?: string
 }
 const playHistoryRecord = ref<PlayHistoryItem | null>(null)
+
+// Folder zip statuses (folder_id -> pending/transcoding/done/failed/none)
+const zipStatuses = ref<Record<string, string>>({})
+let zipPollTimer: ReturnType<typeof setInterval> | null = null
 
 const imageExts = ['png','jpg','jpeg','gif','svg','ico','bmp','webp']
 const videoExts = ['mkv','avi','flv','wmv','mov','ts','m4v','rmvb','rm','3gp','f4v','vob']
@@ -449,10 +462,85 @@ async function loadFolder(id: string) {
     files.value = res.data.files
     breadcrumb.value = res.data.breadcrumb
     await loadPlayHistory(id)
+    await loadZipStatuses()
   } catch (e: any) {
     if (e.response?.status === 401) router.push('/login')
   } finally {
     loading.value = false
+  }
+}
+
+function getZipStatus(folderId: string): string {
+  return zipStatuses.value[folderId] || 'none'
+}
+
+async function loadZipStatuses() {
+  for (const f of folders.value) {
+    try {
+      const res = await getFolderZipStatus(f.id)
+      zipStatuses.value[f.id] = res.data.status || 'none'
+    } catch { /* ignore */ }
+  }
+  zipStatuses.value = { ...zipStatuses.value }
+  if (folders.value.some(f => {
+    const s = zipStatuses.value[f.id]
+    return s === 'pending' || s === 'transcoding'
+  })) {
+    startZipPolling()
+  }
+}
+
+function startZipPolling() {
+  if (zipPollTimer) return
+  zipPollTimer = setInterval(async () => {
+    let active = false
+    for (const f of folders.value) {
+      const s = zipStatuses.value[f.id]
+      if (s !== 'pending' && s !== 'transcoding') continue
+      try {
+        const res = await getFolderZipStatus(f.id)
+        zipStatuses.value[f.id] = res.data.status || 'none'
+        if (res.data.status === 'pending' || res.data.status === 'transcoding') active = true
+      } catch { /* ignore */ }
+    }
+    zipStatuses.value = { ...zipStatuses.value }
+    if (!active) stopZipPolling()
+  }, 3000)
+}
+
+function stopZipPolling() {
+  if (zipPollTimer) {
+    clearInterval(zipPollTimer)
+    zipPollTimer = null
+  }
+}
+
+async function submitZip(folder: any) {
+  try {
+    await submitFolderZip(folder.id)
+    zipStatuses.value[folder.id] = 'pending'
+    startZipPolling()
+  } catch (e: any) {
+    alert(e.response?.data?.error || 'Zip failed')
+  }
+}
+
+async function cancelZip(folderId: string) {
+  try {
+    await deleteFolderZip(folderId)
+    zipStatuses.value[folderId] = 'none'
+  } catch (e: any) {
+    alert(e.response?.data?.error || 'Cancel failed')
+  }
+}
+
+async function removeZipCache(folderId: string) {
+  if (!confirm('Delete the cached zip for this folder?')) return
+  try {
+    await deleteFolderZip(folderId)
+    zipStatuses.value[folderId] = 'none'
+  } catch (e: any) {
+    alert(e.response?.data?.error || 'Delete failed')
   }
 }
 
@@ -750,7 +838,10 @@ const videoFiles = computed(() =>
     }))
 )
 
-onUnmounted(() => stopPolling())
+onUnmounted(() => {
+  stopPolling()
+  stopZipPolling()
+})
 </script>
 
 <style scoped>
@@ -925,6 +1016,17 @@ onUnmounted(() => stopPolling())
 }
 .btn-cancel:hover {
   background: #ffcdd2;
+}
+.btn-zip {
+  background: #fff8e1;
+  color: #b26a00;
+}
+.btn-zip:hover {
+  background: #ffecb3;
+}
+a.btn-sm {
+  text-decoration: none;
+  display: inline-block;
 }
 .resume-badge {
   display: inline-block;

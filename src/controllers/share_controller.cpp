@@ -124,7 +124,7 @@ void register_share_routes(crow::SimpleApp& app, Database& db, FileStore& store,
 
         crow::response res;
         res.set_static_file_info(path);
-        res.add_header("Content-Disposition", "attachment; filename=\"" + file.name + "\"");
+        res.add_header("Content-Disposition", content_disposition_attachment(file.name));
         res.add_header("Content-Type", get_content_type(file.name));
         return res;
     });

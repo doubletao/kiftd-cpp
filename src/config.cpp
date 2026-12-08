@@ -20,6 +20,9 @@ void Config::apply_defaults() {
     if (transcode_dir.empty()) {
         transcode_dir = data_dir + "/transcode";
     }
+    if (zip_dir.empty()) {
+        zip_dir = data_dir + "/zip_cache";
+    }
     if (render_dir.empty()) {
         render_dir = data_dir + "/render_cache";
     }
@@ -29,6 +32,7 @@ void Config::apply_defaults() {
     fs::create_directories(files_dir);
     fs::create_directories(temp_dir);
     fs::create_directories(render_dir);
+    fs::create_directories(zip_dir);
 }
 
 void Config::load(const std::string& config_path) {

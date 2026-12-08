@@ -59,6 +59,7 @@ add_executable(kiftd
     src/utils/sha256.cpp
     src/utils/uuid.cpp
     src/utils/common.cpp
+    src/utils/zip_writer.cpp
 )
 
 target_include_directories(kiftd PRIVATE src)

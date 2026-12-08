@@ -142,11 +142,11 @@ int main(int argc, char* argv[]) {
         std::cout << "Warning: No secret_key configured, using random key (sessions will be lost on restart)" << std::endl;
     }
 
-    // Initialize transcode manager
-    TranscodeManager transcode_mgr(cfg, cfg.files_dir);
+    // Initialize transcode manager (also runs folder zip jobs)
+    TranscodeManager transcode_mgr(cfg, db, file_store);
     LiveSegmenter live_segmenter(cfg);
+    transcode_mgr.start();  // zip jobs need it even when ffmpeg is not configured
     if (!cfg.ffmpeg_path.empty()) {
-        transcode_mgr.start();
         std::cout << "Transcode enabled: " << cfg.ffmpeg_path
                   << " (concurrency: " << cfg.transcode_concurrency << ")" << std::endl;
     }

@@ -50,6 +50,10 @@ GET /api/auth/me
 | POST | `/api/folders` | 创建文件夹 |
 | PUT | `/api/folders/:id` | 重命名/移动文件夹（body 可含 `name`、`parent_id`） |
 | DELETE | `/api/folders/:id` | 删除文件夹（递归） |
+| POST | `/api/folders/:id/zip` | 提交文件夹打包任务（与转码任务共用队列） |
+| GET | `/api/folders/:id/zip/status` | 查询打包状态（`none`/`pending`/`transcoding`/`done`/`failed`） |
+| GET | `/api/folders/:id/zip/download` | 下载已生成的 zip（未就绪返回 404） |
+| DELETE | `/api/folders/:id/zip` | 取消任务或删除已生成的 zip 缓存 |
 
 根文件夹 ID 为 `root` 或空字符串。
 
@@ -118,8 +122,8 @@ GET /api/auth/me
 | GET | `/api/files/:id/transcode/status` | 获取转码状态 |
 | DELETE | `/api/files/:id/transcode` | 取消转码 |
 | GET | `/api/files/:id/transcode/stream` | 流式播放转码文件 |
-| GET | `/api/transcode/tasks` | 获取转码队列 |
-| POST | `/api/transcode/tasks/reorder` | 调整队列优先级 |
+| GET | `/api/transcode/tasks` | 获取任务队列（转码 + 文件夹打包，`kind` 区分） |
+| PUT | `/api/transcode/tasks/reorder` | 调整队列优先级（body 传 `key`、`direction`） |
 
 ### 实时转码（HLS）
 

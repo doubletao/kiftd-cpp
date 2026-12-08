@@ -5,7 +5,6 @@
 #include <filesystem>
 
 namespace fs = std::filesystem;
-
 namespace kiftd {
 
 void register_folder_routes(crow::SimpleApp& app, Database& db, FileStore& store,
@@ -230,7 +229,96 @@ void register_folder_routes(crow::SimpleApp& app, Database& db, FileStore& store
             fs::remove_all(cfg.render_dir + "/" + fid, ec);
         }
 
+        // Remove zip cache for this folder
+        {
+            transcode_mgr.cancel_zip(folder_id);
+            std::error_code ec;
+            fs::remove(cfg.zip_dir + "/" + folder_id + ".zip", ec);
+        }
+
         return crow::response(200, R"({"ok":true})");
+    });
+
+    // POST /api/folders/<string>/zip - enqueue a folder archive job
+    CROW_ROUTE(app, "/api/folders/<string>/zip")
+        .methods("POST"_method)
+    ([&db, &transcode_mgr, &cfg, &secret_key](const crow::request& req, const std::string& folder_id) {
+        std::string user = get_user(req, secret_key);
+        if (user.empty()) return crow::response(401, R"({"error":"not logged in"})");
+
+        std::string id = folder_id == "root" ? "" : folder_id;
+        std::string name = "ROOT";
+        if (!id.empty()) {
+            auto folder = db.get_folder(id);
+            if (folder.id.empty()) return crow::response(404, R"({"error":"folder not found"})");
+            name = folder.name;
+        }
+
+        std::string archive_path = cfg.zip_dir + "/" + (id.empty() ? "root" : id) + ".zip";
+        if (!transcode_mgr.submit_zip(id, name, archive_path)) {
+            return crow::response(409, R"({"error":"zip task already queued"})");
+        }
+        return crow::response(201, R"({"ok":true})");
+    });
+
+    // GET /api/folders/<string>/zip/status
+    CROW_ROUTE(app, "/api/folders/<string>/zip/status")
+        .methods("GET"_method)
+    ([&transcode_mgr, &cfg, &secret_key](const crow::request& req, const std::string& folder_id) {
+        std::string user = get_user(req, secret_key);
+        if (user.empty()) return crow::response(401, R"({"error":"not logged in"})");
+
+        std::string id = folder_id == "root" ? "" : folder_id;
+        std::string status = transcode_mgr.get_zip_status(id);
+        if (status == "none") {
+            std::string archive_path = cfg.zip_dir + "/" + (id.empty() ? "root" : id) + ".zip";
+            if (TranscodeManager::cache_exists(archive_path)) status = "done";
+        }
+        return crow::response(200, nlohmann::json{{"status", status}}.dump());
+    });
+
+    // GET /api/folders/<string>/zip/download
+    CROW_ROUTE(app, "/api/folders/<string>/zip/download")
+        .methods("GET"_method)
+    ([&db, &transcode_mgr, &cfg, &secret_key](const crow::request& req, const std::string& folder_id) {
+        std::string user = get_user(req, secret_key);
+        if (user.empty()) return crow::response(401, R"({"error":"not logged in"})");
+
+        std::string id = folder_id == "root" ? "" : folder_id;
+        std::string name = "ROOT";
+        if (!id.empty()) {
+            auto folder = db.get_folder(id);
+            if (folder.id.empty()) return crow::response(404, R"({"error":"folder not found"})");
+            name = folder.name;
+        }
+
+        std::string archive_path = cfg.zip_dir + "/" + (id.empty() ? "root" : id) + ".zip";
+        if (!TranscodeManager::cache_exists(archive_path)) {
+            return crow::response(404, R"({"error":"zip not ready"})");
+        }
+
+        std::string filename = name + ".zip";
+
+        crow::response res;
+        res.set_static_file_info(archive_path);
+        res.set_header("Content-Disposition", content_disposition_attachment(filename));
+        res.set_header("Content-Type", "application/zip");
+        return res;
+    });
+
+    // DELETE /api/folders/<string>/zip - cancel task or delete cache
+    CROW_ROUTE(app, "/api/folders/<string>/zip")
+        .methods("DELETE"_method)
+    ([&transcode_mgr, &cfg, &secret_key](const crow::request& req, const std::string& folder_id) {
+        std::string user = get_user(req, secret_key);
+        if (user.empty()) return crow::response(401, R"({"error":"not logged in"})");
+
+        std::string id = folder_id == "root" ? "" : folder_id;
+        std::string archive_path = cfg.zip_dir + "/" + (id.empty() ? "root" : id) + ".zip";
+
+        bool cancelled = transcode_mgr.cancel_zip(id);
+        bool deleted = transcode_mgr.delete_zip_cache(id, archive_path);
+        return crow::response(200, nlohmann::json{{"deleted", deleted}, {"cancelled", cancelled}}.dump());
     });
 }
 

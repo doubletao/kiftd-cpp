@@ -6,7 +6,7 @@
       </div>
       <div class="header-right">
         <router-link to="/play-history" class="nav-link">Play History</router-link>
-        <router-link to="/transcode-tasks" class="nav-link active">Transcode Tasks</router-link>
+        <router-link to="/transcode-tasks" class="nav-link active">Tasks</router-link>
         <router-link to="/shares" class="nav-link">My Shares</router-link>
         <span class="user">{{ userStore.username }}</span>
         <button class="btn-logout" @click="handleLogout">Logout</button>
@@ -15,7 +15,7 @@
 
     <div class="content">
       <div class="page-header">
-        <h2>Transcode Tasks</h2>
+        <h2>Tasks</h2>
         <button class="btn" @click="loadTasks">Refresh</button>
       </div>
 
@@ -25,29 +25,31 @@
         <thead>
           <tr>
             <th style="width:40px">#</th>
-            <th>File</th>
+            <th>Item</th>
+            <th>Type</th>
             <th>Preset</th>
             <th>Status</th>
             <th>Actions</th>
           </tr>
         </thead>
         <tbody>
-          <tr v-for="(task, index) in tasks" :key="task.file_id">
+          <tr v-for="(task, index) in tasks" :key="task.key">
             <td class="idx">{{ index + 1 }}</td>
             <td>{{ task.file_name }}</td>
-            <td>{{ task.preset }}</td>
+            <td>{{ task.kind === 'zip' ? 'Zip' : 'Video' }}</td>
+            <td>{{ task.kind === 'zip' ? '-' : task.preset }}</td>
             <td>
               <span :class="'badge badge-' + task.status">{{ task.status }}</span>
               <span v-if="task.error" class="error-hint" :title="task.error">!</span>
             </td>
             <td class="actions-cell">
               <template v-if="task.status === 'pending'">
-                <button class="btn-sm" :disabled="index === 0" @click="moveTask(task.file_id, -1)">Up</button>
-                <button class="btn-sm" :disabled="index === pendingEnd - 1" @click="moveTask(task.file_id, 1)">Down</button>
-                <button class="btn-sm btn-danger" @click="cancelTask(task.file_id)">Cancel</button>
+                <button class="btn-sm" :disabled="index === 0" @click="moveTask(task.key, -1)">Up</button>
+                <button class="btn-sm" :disabled="index === pendingEnd - 1" @click="moveTask(task.key, 1)">Down</button>
+                <button class="btn-sm btn-danger" @click="cancelTask(task)">Cancel</button>
               </template>
-              <template v-if="task.status === 'transcoding'">
-                <button class="btn-sm btn-danger" @click="cancelTask(task.file_id)">Cancel</button>
+              <template v-else-if="task.status === 'transcoding' || task.status === 'zipping'">
+                <button class="btn-sm btn-danger" @click="cancelTask(task)">Cancel</button>
               </template>
             </td>
           </tr>
@@ -63,13 +65,16 @@
 import { ref, computed, onMounted, onUnmounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { useUserStore } from '../stores/user'
-import { getTranscodeTasks, deleteTranscode, reorderTranscodeTask } from '../api'
+import { getTranscodeTasks, deleteTranscode, deleteFolderZip, reorderTranscodeTask } from '../api'
 
 const router = useRouter()
 const userStore = useUserStore()
 
 interface Task {
+  key: string
+  kind: 'video' | 'zip'
   file_id: string
+  folder_id: string
   file_name: string
   preset: string
   status: string
@@ -97,7 +102,7 @@ async function loadTasks() {
 }
 
 function hasActiveTasks() {
-  return tasks.value.some(t => t.status === 'pending' || t.status === 'transcoding')
+  return tasks.value.some(t => t.status === 'pending' || t.status === 'transcoding' || t.status === 'zipping')
 }
 
 function startPolling() {
@@ -115,19 +120,23 @@ function stopPolling() {
   }
 }
 
-async function cancelTask(fileId: string) {
+async function cancelTask(task: Task) {
   if (!confirm('Cancel this task?')) return
   try {
-    await deleteTranscode(fileId)
+    if (task.kind === 'zip') {
+      await deleteFolderZip(task.folder_id)
+    } else {
+      await deleteTranscode(task.file_id)
+    }
     await loadTasks()
   } catch (e: any) {
     alert(e.response?.data?.error || 'Cancel failed')
   }
 }
 
-async function moveTask(fileId: string, direction: number) {
+async function moveTask(key: string, direction: number) {
   try {
-    await reorderTranscodeTask(fileId, direction)
+    await reorderTranscodeTask(key, direction)
     await loadTasks()
   } catch (e: any) {
     alert(e.response?.data?.error || 'Reorder failed')
@@ -269,6 +278,7 @@ onUnmounted(() => stopPolling())
 }
 .badge-pending { background: #e3f2fd; color: #1565c0; }
 .badge-transcoding { background: #fff3e0; color: #e65100; }
+.badge-zipping { background: #fff3e0; color: #e65100; }
 .badge-done { background: #e8f5e9; color: #2e7d32; }
 .badge-failed { background: #ffebee; color: #c62828; }
 .error-hint {

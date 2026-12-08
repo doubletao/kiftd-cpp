@@ -87,9 +87,37 @@ std::string get_content_type(const std::string& filename) {
     return "application/octet-stream";
 }
 
+std::string content_disposition_attachment(const std::string& filename) {
+    // RFC 5987: ASCII fallback plus percent-encoded UTF-8 name so browsers
+    // (and Windows Explorer after download) keep CJK filenames intact.
+    std::string ascii;
+    for (unsigned char c : filename) {
+        if (c < 0x20 || c == 0x7F || c == '"' || c == '\\' || c >= 0x80) {
+            ascii += '_';
+        } else {
+            ascii += static_cast<char>(c);
+        }
+    }
+
+    static const char* hex = "0123456789ABCDEF";
+    std::string encoded;
+    for (unsigned char c : filename) {
+        if (c >= 0x80 || c == '%' || c == '"' || c == '\\' || c == ' ' ||
+            c == ';' || c == ',' || c == '\'' || c == '(' || c == ')' ||
+            c < 0x20 || c == 0x7F) {
+            encoded += '%';
+            encoded += hex[c >> 4];
+            encoded += hex[c & 0x0F];
+        } else {
+            encoded += static_cast<char>(c);
+        }
+    }
+
+    return "attachment; filename=\"" + ascii + "\"; filename*=UTF-8''" + encoded;
+}
+
 #ifdef _WIN32
-std::wstring utf8_to_wide(const std::string& s) {
-    if (s.empty()) return L"";
+std::wstring utf8_to_wide(const std::string& s) {    if (s.empty()) return L"";
     int len = MultiByteToWideChar(CP_UTF8, 0, s.c_str(), -1, nullptr, 0);
     std::wstring ws(len - 1, L'\0');
     MultiByteToWideChar(CP_UTF8, 0, s.c_str(), -1, ws.data(), len);

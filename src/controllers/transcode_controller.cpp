@@ -365,14 +365,21 @@ void register_transcode_routes(crow::SimpleApp& app, Database& db, FileStore& st
         nlohmann::json arr = nlohmann::json::array();
         for (auto& t : tasks) {
             nlohmann::json j;
+            j["key"] = t.key;
+            j["kind"] = t.kind == TaskKind::Zip ? "zip" : "video";
             j["file_id"] = t.file_id;
+            j["folder_id"] = t.folder_id;
 
-            auto file = db.get_file(t.file_id);
-            j["file_name"] = file.name;
+            if (t.kind == TaskKind::Zip) {
+                j["file_name"] = t.folder_name;
+            } else {
+                auto file = db.get_file(t.file_id);
+                j["file_name"] = file.name;
+            }
 
             switch (t.status) {
                 case TaskStatus::Pending: j["status"] = "pending"; break;
-                case TaskStatus::Transcoding: j["status"] = "transcoding"; break;
+                case TaskStatus::Transcoding: j["status"] = t.kind == TaskKind::Zip ? "zipping" : "transcoding"; break;
                 case TaskStatus::Done: j["status"] = "done"; break;
                 case TaskStatus::Failed: j["status"] = "failed"; break;
             }
@@ -391,14 +398,14 @@ void register_transcode_routes(crow::SimpleApp& app, Database& db, FileStore& st
         if (user.empty()) return crow::response(401, R"({"error":"not logged in"})");
 
         auto body = nlohmann::json::parse(req.body, nullptr, false);
-        if (body.is_discarded() || !body.contains("file_id") || !body.contains("direction")) {
-            return crow::response(400, R"({"error":"missing file_id or direction"})");
+        if (body.is_discarded() || !body.contains("key") || !body.contains("direction")) {
+            return crow::response(400, R"({"error":"missing key or direction"})");
         }
 
-        std::string file_id = body["file_id"].get<std::string>();
+        std::string key = body["key"].get<std::string>();
         int direction = body["direction"].get<int>();
 
-        if (!mgr.reorder_task(file_id, direction)) {
+        if (!mgr.reorder_task(key, direction)) {
             return crow::response(409, R"({"error":"cannot reorder"})");
         }
         return crow::response(200, R"({"ok":true})");

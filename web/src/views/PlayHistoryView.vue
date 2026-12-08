@@ -6,7 +6,7 @@
       </div>
       <div class="header-right">
         <router-link to="/play-history" class="nav-link active">Play History</router-link>
-        <router-link to="/transcode-tasks" class="nav-link">Transcode Tasks</router-link>
+        <router-link to="/transcode-tasks" class="nav-link">Tasks</router-link>
         <router-link to="/shares" class="nav-link">My Shares</router-link>
         <span class="user">{{ userStore.username }}</span>
         <button class="btn-logout" @click="handleLogout">Logout</button>

@@ -39,6 +39,7 @@ struct Config {
     std::string ffmpeg_path;    // empty = transcode disabled
     std::string ffprobe_path;   // derived from ffmpeg_path
     std::string transcode_dir;  // data_dir + "/transcode"
+    std::string zip_dir;        // data_dir + "/zip_cache"
     int transcode_concurrency = 2;
     std::map<std::string, TranscodePreset> transcode_presets = {
         {"fast",   {480, 30, "veryfast"}},
