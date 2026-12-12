@@ -219,7 +219,15 @@ int main(int argc, char* argv[]) {
     fs::create_directories(cfg.temp_dir);
     cleanup_stale_upload_temps(cfg.temp_dir);
 
-    app.port(cfg.port).multithreaded();
+    // Crow's default idle timeout is 5s. The timer resets on every socket read,
+    // so mid-upload it fires only when data stops flowing; but on Wi-Fi / hairpin
+    // NAT a stall can easily exceed 5s, and the server then closes the connection
+    // without a word -- which the browser reports as a failed upload. Give big
+    // transfers more margin. The same timer also bounds keep-alive idle time, so
+    // idle connections now linger up to 120s before being reaped.
+    // (timeout_ is a uint8_t, so 255s is the hard ceiling.)
+    const std::uint8_t idle_timeout_sec = 120;
+    app.port(cfg.port).multithreaded().timeout(idle_timeout_sec);
 #ifdef CROW_ENABLE_SSL
     if (cfg.protocol == "https") {
         try {

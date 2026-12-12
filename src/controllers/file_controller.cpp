@@ -10,6 +10,8 @@
 #include <iostream>
 #include <thread>
 #include <chrono>
+#include <mutex>
+#include <unordered_map>
 #ifdef _WIN32
 #include <process.h>
 #else
@@ -332,6 +334,20 @@ static bool process_streamed_upload(
     return !folder_id.empty() && !disk_name.empty();
 }
 
+// Idempotency records for uploads: X-Upload-Id -> first successful response.
+// The frontend retries a failed upload with the same X-Upload-Id, so if the
+// first attempt already committed the file but its response was lost on the
+// wire, the retry returns the stored response instead of creating a duplicate.
+// In-memory only: a server restart inside that tiny window falls back to a
+// normal (possibly duplicate) upload. Entries expire after 24h (lazy cleanup).
+struct UploadIdemRecord {
+    std::chrono::steady_clock::time_point ts;
+    std::string user;
+    std::string body;
+};
+static std::mutex upload_idem_mutex;
+static std::unordered_map<std::string, UploadIdemRecord> upload_idem_map;
+
 void register_file_routes(crow::SimpleApp& app, Database& db, FileStore& store, const Config& cfg) {
 
     // POST /api/files/upload - upload file (multipart)
@@ -340,6 +356,18 @@ void register_file_routes(crow::SimpleApp& app, Database& db, FileStore& store, 
     ([&db, &store, &cfg](const crow::request& req) {
         std::string user = get_user(req, cfg.secret_key);
         if (user.empty()) return crow::response(401, R"({"error":"not logged in"})");
+
+        std::string upload_id = req.get_header_value("X-Upload-Id");
+
+        // Idempotent retry: this upload_id already committed successfully,
+        // return the stored response without touching disk or DB again.
+        if (!upload_id.empty()) {
+            std::lock_guard<std::mutex> lock(upload_idem_mutex);
+            auto it = upload_idem_map.find(upload_id);
+            if (it != upload_idem_map.end() && it->second.user == user) {
+                return crow::response(201, it->second.body);
+            }
+        }
 
         std::string folder_id;
         std::string file_name;
@@ -415,7 +443,19 @@ void register_file_routes(crow::SimpleApp& app, Database& db, FileStore& store, 
             return crow::response(500, R"({"error":"db insert failed"})");
         }
 
-        return crow::response(201, nlohmann::json{{"id", f.id}, {"name", f.name}, {"size", f.size}}.dump());
+        std::string resp_body = nlohmann::json{{"id", f.id}, {"name", f.name}, {"size", f.size}}.dump();
+
+        if (!upload_id.empty()) {
+            std::lock_guard<std::mutex> lock(upload_idem_mutex);
+            auto now = std::chrono::steady_clock::now();
+            for (auto it = upload_idem_map.begin(); it != upload_idem_map.end();) {
+                it = (now - it->second.ts > std::chrono::hours(24))
+                     ? upload_idem_map.erase(it) : std::next(it);
+            }
+            upload_idem_map[upload_id] = {now, user, resp_body};
+        }
+
+        return crow::response(201, resp_body);
     });
 
     // GET /api/files/<string>/download - download file

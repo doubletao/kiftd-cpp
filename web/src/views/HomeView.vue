@@ -407,23 +407,21 @@ async function uploadFolderEntries(entries: FileEntry[]) {
 
     await createFoldersRecursively(tree, currentFolderId.value, folderMap)
 
-    const totalFiles = entries.length
-    let uploadedFiles = 0
+    const { failed } = await runUploadQueue(entries.map(entry => ({
+      path: entry.path,
+      file: entry.file,
+      targetFolderId: (() => {
+        const parts = entry.path.split('/')
+        const filePath = parts.slice(0, -1).join('/')
+        return filePath ? (folderMap.get(filePath) || currentFolderId.value) : currentFolderId.value
+      })()
+    })))
 
-    for (const entry of entries) {
-      const parts = entry.path.split('/')
-      const filePath = parts.slice(0, -1).join('/')
-      const targetFolderId = filePath ? (folderMap.get(filePath) || currentFolderId.value) : currentFolderId.value
-
-      uploadStatus.value = `Uploading ${entry.file.name}...`
-      await uploadFile(targetFolderId, entry.file, (p) => {
-        const fileProgress = p / 100
-        uploadProgress.value = Math.round(((uploadedFiles + fileProgress) / totalFiles) * 100)
-      })
-      uploadedFiles++
+    if (failed.length === 0) {
+      uploadStatus.value = 'Upload complete!'
+    } else {
+      alert(`Folder upload: ${failed.length} file(s) failed\n\n` + failed.map(f => `${f.name} — ${f.reason}`).join('\n'))
     }
-
-    uploadStatus.value = 'Upload complete!'
     loadFolder(currentFolderId.value)
   } catch (e: any) {
     alert(e.response?.data?.error || 'Folder upload failed')
@@ -431,6 +429,51 @@ async function uploadFolderEntries(entries: FileEntry[]) {
     uploading.value = false
     uploadStatus.value = ''
   }
+}
+
+interface UploadJob {
+  path: string
+  file: File
+  targetFolderId: string
+}
+
+/**
+ * 按顺序上传文件。单个文件失败不会中止后续文件，失败项收集后由调用方统一提示。
+ * 连接中断会由 uploadFile 内部自动重试；这里只会收到"重试也救不回来"的错误
+ * （4xx、反复失败后放弃等）。
+ */
+async function runUploadQueue(jobs: UploadJob[]) {
+  const totalFiles = jobs.length
+  let doneFiles = 0
+  const failed: { name: string; reason: string }[] = []
+
+  for (const job of jobs) {
+    uploadStatus.value = `Uploading ${job.path}...`
+    try {
+      await uploadFile(job.targetFolderId, job.file, {
+        onProgress: (p) => {
+          uploadProgress.value = Math.round(((doneFiles + p / 100) / totalFiles) * 100)
+        },
+        onRetry: (attempt, delayMs) => {
+          uploadStatus.value = `${job.path}: retry ${attempt} in ${Math.round(delayMs / 1000)}s...`
+        }
+      })
+    } catch (e: any) {
+      failed.push({
+        name: job.path,
+        reason: e.response?.data?.error || e.message || 'unknown error'
+      })
+      // 401: 会话已失效，继续传也是白传，直接中止
+      if (e.response?.status === 401) {
+        failed.push({ name: '(remaining files skipped)', reason: 'session expired' })
+        break
+      }
+    }
+    doneFiles++
+    uploadProgress.value = Math.round((doneFiles / totalFiles) * 100)
+  }
+
+  return { failed }
 }
 
 async function loadTranscodeConfig() {
@@ -602,14 +645,15 @@ async function uploadFiles(fileList: File[]) {
   uploading.value = true
   uploadProgress.value = 0
   try {
-    for (let i = 0; i < fileList.length; i++) {
-      await uploadFile(currentFolderId.value, fileList[i], (p) => {
-        uploadProgress.value = p
-      })
+    const { failed } = await runUploadQueue(fileList.map(file => ({
+      path: file.name,
+      file,
+      targetFolderId: currentFolderId.value
+    })))
+    if (failed.length > 0) {
+      alert(`Upload: ${failed.length} file(s) failed\n\n` + failed.map(f => `${f.name} — ${f.reason}`).join('\n'))
     }
     loadFolder(currentFolderId.value)
-  } catch (e: any) {
-    alert(e.response?.data?.error || 'Upload failed')
   } finally {
     uploading.value = false
   }

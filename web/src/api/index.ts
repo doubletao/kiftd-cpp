@@ -53,15 +53,105 @@ export const mvFolder = (id: string, name: string, parentId: string) =>
 export const deleteFolder = (id: string) => api.delete(`/folders/${id}`)
 
 // Files
-export const uploadFile = (folderId: string, file: File, onProgress?: (p: number) => void) => {
+const uploadFileOnce = (folderId: string, file: File, onProgress: (loaded: number, total: number) => void,
+                        signal: AbortSignal, uploadId: string) => {
   const form = new FormData()
   form.append('folder_id', folderId)
   form.append('file', file)
   return api.post('/files/upload', form, {
-    headers: { 'Content-Type': 'multipart/form-data' },
+    headers: { 'Content-Type': 'multipart/form-data', 'X-Upload-Id': uploadId },
     timeout: 0,
-    onUploadProgress: onProgress ? (e) => onProgress(Math.round((e.loaded / (e.total || 1)) * 100)) : undefined
+    signal,
+    onUploadProgress: (e) => onProgress(e.loaded, e.total || 0)
   })
+}
+
+// 不依赖 crypto.randomUUID()：局域网 IP 的 http 页面不是 secure context，该 API 不可用
+function genUploadId() {
+  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}-${Math.random().toString(36).slice(2, 10)}`
+}
+
+const UPLOAD_RETRY_BASE_MS = 1000
+const UPLOAD_RETRY_MAX_MS = 30000
+// 上传过程中连续这么久没有新数据，就认为连接已静默断开，主动中断并重试。
+// 浏览器在 TCP 静默断开时可能几分钟都不报错，只靠它自己发现太慢。
+const UPLOAD_STALL_TIMEOUT_MS = 60000
+
+// 只有"连接层面"的失败值得重试：没有响应（连接被重置/中断/超时）或服务端 5xx。
+// 4xx 属于请求本身的问题（401 会话失效、400 文件非法、404 目录不存在），重试无意义。
+function isRetryableUploadError(err: any): boolean {
+  if (!err?.isAxiosError) return false
+  // 主动取消（页面关闭、组件卸载等）不再重试
+  if (err.code === 'ERR_CANCELED') return false
+  const status: number | undefined = err.response?.status
+  if (status === undefined) return true
+  return status >= 500 || status === 408 || status === 429
+}
+
+function sleep(ms: number) {
+  return new Promise<void>(resolve => setTimeout(resolve, ms))
+}
+
+export interface UploadCallbacks {
+  onProgress?: (p: number) => void
+  /** 每次自动重试前回调：attempt 从 1 开始，delayMs 为本次等待时长 */
+  onRetry?: (attempt: number, delayMs: number) => void
+}
+
+/**
+ * 上传单个文件。连接中断 / 静默卡死 / 服务端 5xx 会以指数退避（1s→30s，带抖动）
+ * 无限重试，直到成功或遇到不可重试的错误（4xx）。
+ * 不做断点续传，每次重试重新发送整个文件；但同一文件的所有重试携带同一个
+ * upload_id，服务端据此去重，不会因"已入库但响应丢失"产生重复文件。
+ */
+export async function uploadFile(folderId: string, file: File, callbacks: UploadCallbacks = {}) {
+  const { onProgress, onRetry } = callbacks
+  const uploadId = genUploadId()
+  for (let attempt = 0; ; attempt++) {
+    const controller = new AbortController()
+    let lastLoaded = -1
+    let lastActive = Date.now()
+    let stalled = false
+    let bodySent = false
+
+    const watchdog = setInterval(() => {
+      // 请求体全部发出后不再有 progress 事件，服务端可能正在慢速落盘，
+      // 此时不能按卡死处理（误杀会中止一次正常的上传），交给 axios 自行检测连接错误
+      if (!bodySent && Date.now() - lastActive >= UPLOAD_STALL_TIMEOUT_MS) {
+        stalled = true
+        controller.abort()
+      }
+    }, 5000)
+
+    try {
+      return await uploadFileOnce(folderId, file, (loaded, total) => {
+        if (loaded !== lastLoaded) {
+          lastLoaded = loaded
+          lastActive = Date.now()
+        }
+        if (total > 0 && loaded >= total) bodySent = true
+        onProgress?.(Math.round((loaded / (total || 1)) * 100))
+      }, controller.signal, uploadId)
+    } catch (err: any) {
+      // HTTP 状态优先：4xx 不因 stalled 而被误判为可重试
+      if (err?.code === 'ERR_CANCELED') {
+        // 卡死触发的 abort 视为可重试；其余取消（页面关闭等）直接放弃
+        if (!stalled) throw err
+      } else if (!isRetryableUploadError(err)) {
+        throw err
+      }
+    } finally {
+      clearInterval(watchdog)
+    }
+
+    // 指数退避: 1s, 2s, 4s, 8s, 16s, 30s, 30s, ...
+    const backoff = Math.min(UPLOAD_RETRY_BASE_MS * 2 ** Math.min(attempt, 5), UPLOAD_RETRY_MAX_MS)
+    // ±20% 抖动，避免多个文件同时重试撞在一起
+    const delay = Math.round(backoff * (0.8 + Math.random() * 0.4))
+    onRetry?.(attempt + 1, delay)
+    onProgress?.(0)
+    await sleep(delay)
+  }
 }
 
 export const downloadFile = (id: string, name: string) => {

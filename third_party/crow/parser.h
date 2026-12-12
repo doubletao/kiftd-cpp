@@ -10,6 +10,7 @@
 
 #include "crow/http_request.h"
 #include "crow/http_parser_merged.h"
+#include "crow/logging.h"
 
 namespace crow
 {
@@ -191,6 +192,17 @@ namespace crow
 
         void close_streaming()
         {
+            // A streamed body that never reached message_complete was cut short:
+            // the client dropped the connection or Crow's idle timer fired.
+            // Without this the request leaves no trace at all (it never reaches
+            // handle(), so no "Request:" line is logged) and the client simply
+            // sees "Upload failed". Log how far it got so the cause is visible.
+            if (streaming_ && !message_complete)
+            {
+                CROW_LOG_WARNING << "Aborted upload: " << body_received_ << '/'
+                                 << expected_body_length_ << " body bytes received for "
+                                 << method_name(req.method) << ' ' << req.url;
+            }
             if (body_ofs_.is_open())
             {
                 body_ofs_.close();
@@ -202,6 +214,7 @@ namespace crow
             }
             streaming_ = false;
             body_received_ = 0;
+            expected_body_length_ = 0;
         }
 
         ~HTTPParser()
@@ -259,6 +272,7 @@ namespace crow
             {
                 streaming_ = true;
                 body_received_ = 0;
+                expected_body_length_ = content_length;
             }
             else
             {
@@ -275,6 +289,7 @@ namespace crow
         std::ofstream body_ofs_;
         std::string body_temp_path_;
         size_t body_received_ = 0;
+        size_t expected_body_length_ = 0;
 
         Handler* handler_; ///< This is currently an HTTP connection object (\ref crow.Connection).
     };
