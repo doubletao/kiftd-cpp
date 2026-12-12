@@ -12,6 +12,7 @@
 #include <chrono>
 #include <mutex>
 #include <unordered_map>
+#include <iterator>
 #ifdef _WIN32
 #include <process.h>
 #else
@@ -334,19 +335,45 @@ static bool process_streamed_upload(
     return !folder_id.empty() && !disk_name.empty();
 }
 
-// Idempotency records for uploads: X-Upload-Id -> first successful response.
+// Idempotency records for uploads: X-Upload-Id -> upload state.
 // The frontend retries a failed upload with the same X-Upload-Id, so if the
 // first attempt already committed the file but its response was lost on the
 // wire, the retry returns the stored response instead of creating a duplicate.
+// A record starts as an in-flight claim and only holds the response once the
+// handler commits; a concurrent retry that arrives while the first attempt is
+// still copying the file gets 503 (retryable) instead of committing a second
+// copy, which is the case that matters most for large uploads.
 // In-memory only: a server restart inside that tiny window falls back to a
 // normal (possibly duplicate) upload. Entries expire after 24h (lazy cleanup).
 struct UploadIdemRecord {
     std::chrono::steady_clock::time_point ts;
     std::string user;
-    std::string body;
+    bool in_flight = true;  // true until the handler commits and fills body
+    std::string body;       // stored 201 response, valid once !in_flight
 };
 static std::mutex upload_idem_mutex;
 static std::unordered_map<std::string, UploadIdemRecord> upload_idem_map;
+
+// Drops this request's in-flight claim if the handler bails out before
+// committing (bad multipart, folder missing, DB error), so a retry with the
+// same upload_id isn't blocked by a dead claim. A successful commit flips
+// in_flight to false, which makes the destructor a no-op.
+class UploadIdemGuard {
+public:
+    explicit UploadIdemGuard(const std::string& id) : id_(id) {}
+    ~UploadIdemGuard() {
+        if (id_.empty()) return;
+        std::lock_guard<std::mutex> lock(upload_idem_mutex);
+        auto it = upload_idem_map.find(id_);
+        if (it != upload_idem_map.end() && it->second.in_flight) {
+            upload_idem_map.erase(it);
+        }
+    }
+    UploadIdemGuard(const UploadIdemGuard&) = delete;
+    UploadIdemGuard& operator=(const UploadIdemGuard&) = delete;
+private:
+    std::string id_;
+};
 
 void register_file_routes(crow::SimpleApp& app, Database& db, FileStore& store, const Config& cfg) {
 
@@ -359,15 +386,26 @@ void register_file_routes(crow::SimpleApp& app, Database& db, FileStore& store, 
 
         std::string upload_id = req.get_header_value("X-Upload-Id");
 
-        // Idempotent retry: this upload_id already committed successfully,
-        // return the stored response without touching disk or DB again.
         if (!upload_id.empty()) {
             std::lock_guard<std::mutex> lock(upload_idem_mutex);
             auto it = upload_idem_map.find(upload_id);
             if (it != upload_idem_map.end() && it->second.user == user) {
+                if (it->second.in_flight) {
+                    // The first attempt is still copying/committing. Answer with a
+                    // retryable 503 so this one backs off instead of committing a
+                    // second copy of the same file.
+                    return crow::response(503, R"({"error":"upload in progress, retry later"})");
+                }
+                // Committed before: return the stored response without touching
+                // disk or DB again.
                 return crow::response(201, it->second.body);
             }
+            // Claim the upload_id; concurrent retries now see in_flight and back off.
+            upload_idem_map[upload_id] = {std::chrono::steady_clock::now(), user, true, ""};
         }
+        // Releases a claim that never reaches the commit (invalid multipart,
+        // missing folder, DB error) so the next retry isn't blocked by it.
+        UploadIdemGuard idem_guard(upload_id);
 
         std::string folder_id;
         std::string file_name;
@@ -432,7 +470,10 @@ void register_file_routes(crow::SimpleApp& app, Database& db, FileStore& store, 
         // Create DB record
         FileRecord f;
         f.id = generate_uuid();
-        f.name = file_name;
+        // Normalize here so the stored name is always valid UTF-8: the name came
+        // from raw multipart bytes, and a single bad name would otherwise make
+        // every folder listing that contains it throw inside json::dump().
+        f.name = ensure_utf8(file_name);
         f.size = file_size;
         f.disk_name = disk_name;
         f.folder_id = folder_id == "root" ? "" : folder_id;
@@ -443,6 +484,8 @@ void register_file_routes(crow::SimpleApp& app, Database& db, FileStore& store, 
             return crow::response(500, R"({"error":"db insert failed"})");
         }
 
+        // f.name was normalized to valid UTF-8 above, so dump() cannot throw
+        // after the file has already been committed.
         std::string resp_body = nlohmann::json{{"id", f.id}, {"name", f.name}, {"size", f.size}}.dump();
 
         if (!upload_id.empty()) {
@@ -452,7 +495,8 @@ void register_file_routes(crow::SimpleApp& app, Database& db, FileStore& store, 
                 it = (now - it->second.ts > std::chrono::hours(24))
                      ? upload_idem_map.erase(it) : std::next(it);
             }
-            upload_idem_map[upload_id] = {now, user, resp_body};
+            // Flip the claim to committed; keeping it also disarms UploadIdemGuard.
+            upload_idem_map[upload_id] = {now, user, false, resp_body};
         }
 
         return crow::response(201, resp_body);

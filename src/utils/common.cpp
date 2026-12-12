@@ -152,4 +152,52 @@ bool is_safe_path(const std::string& path) {
     return true;
 }
 
+std::string ensure_utf8(const std::string& s) {
+    std::string out;
+    out.reserve(s.size());
+    static constexpr char REPLACEMENT[] = "\xEF\xBF\xBD";  // U+FFFD
+
+    size_t i = 0;
+    while (i < s.size()) {
+        unsigned char c = static_cast<unsigned char>(s[i]);
+        // Fast path: ASCII never changes.
+        if (c < 0x80) {
+            out += static_cast<char>(c);
+            ++i;
+            continue;
+        }
+
+        // Determine the expected sequence length and the valid range for the
+        // continuation bytes (rejects overlong forms, surrogates, > U+10FFFF).
+        size_t len = 0;
+        unsigned char lo = 0x80, hi = 0xBF;
+        if (c >= 0xC2 && c <= 0xDF) {
+            len = 2;
+        } else if (c >= 0xE0 && c <= 0xEF) {
+            len = 3;
+            if (c == 0xE0) lo = 0xA0;       // no overlong
+            if (c == 0xED) hi = 0x9F;       // no surrogates
+        } else if (c >= 0xF0 && c <= 0xF4) {
+            len = 4;
+            if (c == 0xF0) lo = 0x90;       // no overlong
+            if (c == 0xF4) hi = 0x8F;       // <= U+10FFFF
+        }
+
+        bool valid = len > 0 && i + len <= s.size();
+        for (size_t k = 1; valid && k < len; ++k) {
+            unsigned char cc = static_cast<unsigned char>(s[i + k]);
+            if (k == 1 ? (cc < lo || cc > hi) : (cc < 0x80 || cc > 0xBF)) valid = false;
+        }
+
+        if (valid) {
+            out.append(s, i, len);
+            i += len;
+        } else {
+            out += REPLACEMENT;
+            ++i;  // resync on the next byte
+        }
+    }
+    return out;
+}
+
 } // namespace kiftd

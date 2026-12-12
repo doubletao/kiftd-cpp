@@ -29,4 +29,11 @@ std::string escape_vf_path(const std::string& path);
 // Validate that a path is safe to pass to external processes (no shell metacharacters)
 bool is_safe_path(const std::string& path);
 
+// Return a copy of s that is valid UTF-8, replacing malformed sequences with
+// U+FFFD. Uploaded file names arrive as raw multipart header bytes and a legacy
+// client may send them in a local ANSI codepage; nlohmann::json::dump() throws
+// on invalid UTF-8, which would turn an already-committed upload into a 500 and
+// make every folder listing containing the file fail.
+std::string ensure_utf8(const std::string& s);
+
 } // namespace kiftd
