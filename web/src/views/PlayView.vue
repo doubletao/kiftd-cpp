@@ -33,10 +33,17 @@
 
     <!-- Video player -->
     <div v-show="!showChoiceOverlay" class="video-container">
-      <video ref="videoRef" :src="videoUrl" controls autoplay
+      <video ref="videoRef" :src="videoUrl" controls autoplay playsinline
              @loadedmetadata="onLoadedMetadata"
+             @canplay="onCanPlay"
+             @play="onPlay"
+             @seeking="onSeeking"
+             @seeked="onSeeked"
              @timeupdate="onTimeUpdate"
              @ended="onEnded"></video>
+      <button v-if="showResumeOverlay" class="resume-overlay" @click="onResumeClick">
+        &#9654; {{ resumeTarget > 0 ? `从 ${formatTime(resumeTarget)} 继续播放` : '播放' }}
+      </button>
     </div>
 
     <!-- Bottom bar -->
@@ -120,6 +127,13 @@ const duration = ref(0)
 let lastProgressEmit = 0
 let liveTimeOffset = 0  // offset for live mode: actual_time = hls_time + offset
 
+// Resume state (mobile browsers block autoplay without a user gesture,
+// so we keep the target position and offer a tap-to-resume overlay)
+const resumeTarget = ref(0)
+const showResumeOverlay = ref(false)
+let selfSeekCount = 0  // pending seeks initiated by us (vs. the user)
+let resumeApplied = false  // true once the resume seek has actually landed
+
 // Play history
 interface PlayHistoryItem {
   folder_id: string; file_id: string; position: number; duration: number
@@ -172,12 +186,19 @@ function formatTime(seconds: number): string {
 
 async function loadFolder() {
   try {
-    // Load transcode config
-    const cfgRes = await getTranscodeConfig()
+    // Load transcode config and play history in parallel.
+    // History MUST be ready before videoFiles triggers video loading,
+    // otherwise loadedmetadata may fire before the record arrives (resume lost).
+    const [cfgRes, hRes] = await Promise.all([getTranscodeConfig(), getPlayHistory().catch(() => null)])
     const cfg = cfgRes.data
     transcodeEnabled.value = cfg.enabled || false
     playProgressThreshold.value = cfg.play_progress_threshold || 90
     autoTranscodeNext.value = cfg.auto_transcode_next || false
+
+    if (hRes) {
+      const record = hRes.data.find((r: any) => r.folder_id === folderId.value)
+      if (record) playHistoryRecord.value = record
+    }
 
     // Load presets for TranscodeDialog
     if (cfg.presets) transcodePresets.value = cfg.presets
@@ -219,13 +240,6 @@ async function loadFolder() {
       }
     }
     videoFiles.value = vids
-
-    // Load play history
-    try {
-      const hRes = await getPlayHistory()
-      const record = hRes.data.find((r: any) => r.folder_id === folderId.value)
-      if (record) playHistoryRecord.value = record
-    } catch { /* ignore */ }
 
     // Determine initial play mode
     const current = vids.find(f => f.id === fileId.value)
@@ -271,6 +285,7 @@ async function startLivePlay(position?: number) {
   const resumePos = position ?? rec?.position ?? 0
   const startSegment = Math.floor(resumePos / 4)
   liveTimeOffset = startSegment * 4
+  resumeTarget.value = resumePos
   const playlistUrl = getLivePlaylistUrl(f.id, startSegment)
   console.log('[Live] starting from segment', startSegment, '(position', resumePos, 's, offset', liveTimeOffset, 's)')
 
@@ -284,7 +299,7 @@ async function startLivePlay(position?: number) {
     hlsInstance.loadSource(playlistUrl)
     hlsInstance.attachMedia(video)
     hlsInstance.on(Hls.Events.MANIFEST_PARSED, () => {
-      video.play().catch(() => {})
+      video.play().catch(() => { showResumeOverlay.value = true })
     })
     hlsInstance.on(Hls.Events.ERROR, (_event, data) => {
       if (data.fatal) {
@@ -294,7 +309,7 @@ async function startLivePlay(position?: number) {
   } else if (video.canPlayType('application/vnd.apple.mpegurl')) {
     video.src = playlistUrl
     video.addEventListener('loadedmetadata', () => {
-      video.play().catch(() => {})
+      video.play().catch(() => { showResumeOverlay.value = true })
     })
   }
 }
@@ -331,21 +346,141 @@ async function handleTranscodeSubmit(preset: string, audioIndex: number, subtitl
   }
 }
 
+function resolveResumeTarget(): number {
+  const queryTime = parseFloat(route.query.t as string)
+  if (queryTime > 0) return queryTime
+  const rec = playHistoryRecord.value
+  if (rec && rec.file_id === fileId.value && rec.position > 0) return rec.position
+  return 0
+}
+
+function seekTo(t: number) {
+  const v = videoRef.value
+  if (!v) return
+  // Already there — assigning currentTime would not fire `seeking`,
+  // leaking a selfSeekCount increment.
+  if (Math.abs(v.currentTime - t) < 0.5) {
+    resumeApplied = true
+    return
+  }
+  selfSeekCount++
+  resumeApplied = false
+  v.currentTime = t
+}
+
+function onSeeking() {
+  // A seek we initiated ourselves: consume the counter.
+  // Otherwise the user dragged the progress bar — stop auto re-seek.
+  if (selfSeekCount > 0) selfSeekCount--
+  else resumeTarget.value = 0
+}
+
+function onSeeked() {
+  const v = videoRef.value
+  if (!v || resumeTarget.value <= 0) return
+  // Resume seek landed on target (or hit the end of the file) — stop
+  // re-applying it on later events (otherwise playing past the target
+  // would snap back, or a stale target beyond duration would loop).
+  if (Math.abs(v.currentTime - resumeTarget.value) <= 5 || v.currentTime >= v.duration - 1) {
+    resumeApplied = true
+  }
+}
+
+function applyResume() {
+  const v = videoRef.value
+  if (!v || playMode.value === 'live') return
+  let target = resolveResumeTarget()
+  // Clamp stale targets (e.g. history from a different/shorter file)
+  if (v.duration > 0 && isFinite(v.duration)) {
+    target = Math.min(target, Math.max(0, v.duration - 1))
+  }
+  if (target > 0) {
+    resumeTarget.value = target
+    seekTo(target)
+  }
+}
+
 function onLoadedMetadata() {
-  if (!videoRef.value) return
+  const v = videoRef.value
+  if (!v) return
+  fitVideo()
   // In live mode, m3u8 already starts from resume position - don't seek
   if (playMode.value === 'live') return
-  // Resume from query param or play history
-  const queryTime = parseFloat(route.query.t as string)
-  if (queryTime > 0) {
-    videoRef.value.currentTime = queryTime
-  } else if (playHistoryRecord.value && playHistoryRecord.value.file_id === fileId.value && playHistoryRecord.value.position > 0) {
-    videoRef.value.currentTime = playHistoryRecord.value.position
+  applyResume()
+  // Skip intro (only wins over resume if it lands further ahead)
+  if (skipIntroVal.value > 0 && skipIntroVal.value > resumeTarget.value) {
+    seekTo(skipIntroVal.value)
   }
-  // Skip intro
-  if (skipIntroVal.value > 0 && videoRef.value.currentTime < skipIntroVal.value) {
-    videoRef.value.currentTime = skipIntroVal.value
+  // Autoplay may be blocked on mobile (no user gesture). If so, show
+  // a tap-to-resume overlay instead of silently starting from 0.
+  v.play().then(() => {
+    showResumeOverlay.value = false
+  }).catch(() => {
+    showResumeOverlay.value = true
+  })
+}
+
+function onCanPlay() {
+  const v = videoRef.value
+  if (!v || playMode.value === 'live' || v.seeking || resumeApplied) return
+  // Safety net: if the resume seek was dropped/reset, apply it again.
+  const t = resumeTarget.value
+  if (t > 0 && Math.abs(v.currentTime - t) > 5) seekTo(t)
+}
+
+function onPlay() {
+  showResumeOverlay.value = false
+  const v = videoRef.value
+  if (!v || playMode.value === 'live' || v.seeking || resumeApplied) return
+  const t = resumeTarget.value
+  if (t > 0 && Math.abs(v.currentTime - t) > 5) seekTo(t)
+}
+
+function onResumeClick() {
+  showResumeOverlay.value = false
+  const v = videoRef.value
+  if (!v) return
+  if (playMode.value !== 'live' && !resumeApplied) {
+    const t = resumeTarget.value
+    if (t > 0 && Math.abs(v.currentTime - t) > 5) seekTo(t)
   }
+  // In live mode the playlist already starts from the resume segment
+  v.play().catch(() => {})
+}
+
+// Fit the player into the available area based on the video's aspect ratio
+// and the browser window size (recomputed on load, resize and orientation change).
+function fitVideo() {
+  const v = videoRef.value
+  const container = v?.parentElement
+  if (!v || !container) return
+  const vw = v.videoWidth
+  const vh = v.videoHeight
+  if (!vw || !vh) return
+  const availW = container.clientWidth
+  const availH = container.clientHeight
+  if (!availW || !availH) return
+  const scale = Math.min(availW / vw, availH / vh)
+  v.style.width = `${Math.floor(vw * scale)}px`
+  v.style.height = `${Math.floor(vh * scale)}px`
+}
+
+function onPageHide() {
+  saveProgress()
+}
+
+function onVisibilityChange() {
+  if (document.visibilityState === 'hidden') saveProgress()
+}
+
+function saveProgress() {
+  const v = videoRef.value
+  if (!v || !(v.duration > 0)) return
+  const raw = v.currentTime
+  const rawDur = v.duration
+  const saveTime = playMode.value === 'live' ? raw + liveTimeOffset : raw
+  const saveDur = playMode.value === 'live' ? rawDur + liveTimeOffset : rawDur
+  updatePlayHistory(folderId.value, fileId.value, saveTime, saveDur).catch(() => {})
 }
 
 function onTimeUpdate() {
@@ -401,13 +536,7 @@ function switchEpisode(direction: number) {
   const target = videoFiles.value[newIdx]
 
   // Save current progress before switching
-  if (videoRef.value && videoRef.value.duration > 0) {
-    const raw = videoRef.value.currentTime
-    const rawDur = videoRef.value.duration
-    const saveTime = playMode.value === 'live' ? raw + liveTimeOffset : raw
-    const saveDur = playMode.value === 'live' ? rawDur + liveTimeOffset : rawDur
-    updatePlayHistory(folderId.value, fileId.value, saveTime, saveDur).catch(() => {})
-  }
+  saveProgress()
 
   // Navigate - the loadFolder will determine play mode for the new file
   navigateToFile(target.id)
@@ -482,18 +611,24 @@ function onKeyDown(e: KeyboardEvent) {
 onMounted(() => {
   loadFolder()
   document.addEventListener('keydown', onKeyDown)
+  // Mobile browsers often skip onUnmounted when the app is backgrounded
+  // or the tab is killed — save progress on page hide instead.
+  window.addEventListener('pagehide', onPageHide)
+  document.addEventListener('visibilitychange', onVisibilityChange)
+  window.addEventListener('resize', fitVideo)
+  window.addEventListener('orientationchange', fitVideo)
+  window.visualViewport?.addEventListener('resize', fitVideo)
 })
 
 onUnmounted(() => {
   document.removeEventListener('keydown', onKeyDown)
+  window.removeEventListener('pagehide', onPageHide)
+  document.removeEventListener('visibilitychange', onVisibilityChange)
+  window.removeEventListener('resize', fitVideo)
+  window.removeEventListener('orientationchange', fitVideo)
+  window.visualViewport?.removeEventListener('resize', fitVideo)
   // Save progress on leave
-  if (videoRef.value && videoRef.value.duration > 0) {
-    const raw = videoRef.value.currentTime
-    const rawDur = videoRef.value.duration
-    const saveTime = playMode.value === 'live' ? raw + liveTimeOffset : raw
-    const saveDur = playMode.value === 'live' ? rawDur + liveTimeOffset : rawDur
-    updatePlayHistory(folderId.value, fileId.value, saveTime, saveDur).catch(() => {})
-  }
+  saveProgress()
   // Destroy hls instance
   if (hlsInstance) {
     hlsInstance.destroy()
@@ -514,6 +649,13 @@ watch(() => route.params.fileId, (newId, oldId) => {
     currentTime.value = 0
     duration.value = 0
     playMode.value = null
+    resumeTarget.value = 0
+    showResumeOverlay.value = false
+    resumeApplied = false
+    selfSeekCount = 0
+    // Reset inline size so the new video can be fitted from scratch
+    videoRef.value?.style.removeProperty('width')
+    videoRef.value?.style.removeProperty('height')
     loadFolder()
   }
 })
@@ -521,7 +663,12 @@ watch(() => route.params.fileId, (newId, oldId) => {
 
 <style scoped>
 .play-page {
-  min-height: 100vh;
+  /* Fixed viewport height: gives the flex chain a definite height so the
+     video's max-height resolves correctly, and prevents page scrollbars.
+     dvh handles mobile browser URL bars (falls back to vh). */
+  height: 100vh;
+  height: 100dvh;
+  overflow: hidden;
   background: #000;
   color: #fff;
   display: flex;
@@ -581,11 +728,34 @@ watch(() => route.params.fileId, (newId, oldId) => {
   align-items: center;
   background: #000;
   min-height: 0;
+  position: relative;
 }
 .video-container video {
+  /* Fallback before metadata loads; fitVideo() sets exact px size after */
   max-width: 100%;
   max-height: 100%;
-  width: 100%;
+  object-fit: contain;
+}
+/* Tap-to-resume overlay (shown when autoplay is blocked, e.g. mobile) */
+.resume-overlay {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  background: rgba(0, 0, 0, 0.75);
+  border: 2px solid #4a9eff;
+  color: #fff;
+  padding: 0.9rem 1.8rem;
+  border-radius: 999px;
+  font-size: 1.05rem;
+  font-weight: 600;
+  cursor: pointer;
+  z-index: 5;
+  white-space: nowrap;
+  transition: background 0.2s;
+}
+.resume-overlay:hover {
+  background: rgba(74, 158, 255, 0.35);
 }
 .bottom-bar {
   display: flex;
