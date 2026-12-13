@@ -351,23 +351,32 @@ bool Database::move_folder(const std::string& id, const std::string& parent_id) 
 
 bool Database::delete_folder(const std::string& id) {
     std::lock_guard<std::recursive_mutex> lock(mutex_);
+    // Delete shares of files in this folder first — shares.file_id has an
+    // FK to files(id) without CASCADE, so leaving them blocks file deletion
+    // (and consequently folder deletion) with a foreign key violation.
+    auto stmt = prepare("DELETE FROM shares WHERE file_id IN (SELECT id FROM files WHERE folder_id = ?)");
+    if (!stmt) return false;
+    sqlite3_bind_text(stmt, 1, id.c_str(), -1, SQLITE_TRANSIENT);
+    bool ok = sqlite3_step(stmt) == SQLITE_DONE;
+    sqlite3_finalize(stmt);
+    if (!ok) return false;
     // Delete all files in this folder first (just DB records, disk cleanup done separately)
-    auto stmt = prepare("DELETE FROM files WHERE folder_id = ?");
-    if (stmt) {
-        sqlite3_bind_text(stmt, 1, id.c_str(), -1, SQLITE_TRANSIENT);
-        sqlite3_step(stmt);
-        sqlite3_finalize(stmt);
-    }
+    stmt = prepare("DELETE FROM files WHERE folder_id = ?");
+    if (!stmt) return false;
+    sqlite3_bind_text(stmt, 1, id.c_str(), -1, SQLITE_TRANSIENT);
+    ok = sqlite3_step(stmt) == SQLITE_DONE;
+    sqlite3_finalize(stmt);
+    if (!ok) return false;
     // Delete subfolders recursively
     auto sub = get_subfolders(id);
     for (auto& sf : sub) {
-        delete_folder(sf.id);
+        if (!delete_folder(sf.id)) return false;
     }
     // Delete the folder itself
     stmt = prepare("DELETE FROM folders WHERE id = ?");
     if (!stmt) return false;
     sqlite3_bind_text(stmt, 1, id.c_str(), -1, SQLITE_TRANSIENT);
-    bool ok = sqlite3_step(stmt) == SQLITE_DONE;
+    ok = sqlite3_step(stmt) == SQLITE_DONE;
     sqlite3_finalize(stmt);
     return ok;
 }
