@@ -521,7 +521,12 @@ watch(() => route.params.fileId, (newId, oldId) => {
 
 <style scoped>
 .play-page {
-  min-height: 100vh;
+  /* Definite viewport height so the flex chain resolves and the video's
+     max-height:100% can parse (auto/min-height breaks percentage max-height).
+     dvh handles mobile URL bars; overflow hidden guarantees no page scrollbar. */
+  height: 100vh;
+  height: 100dvh;
+  overflow: hidden;
   background: #000;
   color: #fff;
   display: flex;
@@ -586,6 +591,9 @@ watch(() => route.params.fileId, (newId, oldId) => {
   max-width: 100%;
   max-height: 100%;
   width: 100%;
+  /* width:100% + max-height clamp changes the box ratio; keep the picture
+     itself at the video's aspect ratio instead of stretching it. */
+  object-fit: contain;
 }
 .bottom-bar {
   display: flex;
