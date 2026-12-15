@@ -33,14 +33,10 @@
 
     <!-- Video player -->
     <div v-show="!showChoiceOverlay" class="video-container">
-      <video ref="videoRef" :src="videoUrl" controls autoplay playsinline
+      <video ref="videoRef" :src="videoUrl" controls autoplay
              @loadedmetadata="onLoadedMetadata"
-             @play="onPlay"
              @timeupdate="onTimeUpdate"
              @ended="onEnded"></video>
-      <button v-if="showResumeOverlay" class="resume-overlay" @click="onResumeClick">
-        &#9654; {{ resumeTarget > 0 ? `从 ${formatTime(resumeTarget)} 继续播放` : '播放' }}
-      </button>
     </div>
 
     <!-- Bottom bar -->
@@ -131,11 +127,6 @@ interface PlayHistoryItem {
 }
 const playHistoryRecord = ref<PlayHistoryItem | null>(null)
 
-// Resume state: mobile browsers block autoplay without a user gesture, so we
-// keep the target position and offer a tap-to-resume button instead.
-const resumeTarget = ref(0)
-const showResumeOverlay = ref(false)
-
 // Transcode dialog state
 const showTranscodeDialog = ref(false)
 const transcodeDialogFileId = ref('')
@@ -166,13 +157,8 @@ function getExt(name: string): string {
 const videoUrl = computed(() => {
   const f = currentFile.value
   if (!f) return ''
-  // Media fragment (#t=): the browser applies the start time at the resource
-  // load level, so it survives any player reload (e.g. mobile browser video
-  // takeover) — a JS currentTime assignment would be lost on reload.
-  const qt = parseFloat(route.query.t as string)
-  const frag = qt > 0 ? `#t=${Math.floor(qt)}` : ''
-  if (f.canPlayDirect) return getPreviewUrl(f.id) + frag
-  if (f.transcoded) return getTranscodeStreamUrl(f.id) + frag
+  if (f.canPlayDirect) return getPreviewUrl(f.id)
+  if (f.transcoded) return getTranscodeStreamUrl(f.id)
   // For live mode, hls.js handles the source directly
   return ''
 })
@@ -345,51 +331,21 @@ async function handleTranscodeSubmit(preset: string, audioIndex: number, subtitl
   }
 }
 
-function resolveResumeTarget(): number {
-  const queryTime = parseFloat(route.query.t as string)
-  if (queryTime > 0) return queryTime
-  const rec = playHistoryRecord.value
-  if (rec && rec.file_id === fileId.value && rec.position > 0) return rec.position
-  return 0
-}
-
 function onLoadedMetadata() {
-  const v = videoRef.value
-  if (!v) return
+  if (!videoRef.value) return
   // In live mode, m3u8 already starts from resume position - don't seek
   if (playMode.value === 'live') return
-  const target = resolveResumeTarget()
-  if (target > 0) {
-    resumeTarget.value = target
-    v.currentTime = target
+  // Resume from query param or play history
+  const queryTime = parseFloat(route.query.t as string)
+  if (queryTime > 0) {
+    videoRef.value.currentTime = queryTime
+  } else if (playHistoryRecord.value && playHistoryRecord.value.file_id === fileId.value && playHistoryRecord.value.position > 0) {
+    videoRef.value.currentTime = playHistoryRecord.value.position
   }
   // Skip intro
-  if (skipIntroVal.value > 0 && v.currentTime < skipIntroVal.value) {
-    v.currentTime = skipIntroVal.value
+  if (skipIntroVal.value > 0 && videoRef.value.currentTime < skipIntroVal.value) {
+    videoRef.value.currentTime = skipIntroVal.value
   }
-  // Autoplay may be blocked on mobile (no user gesture). Probe explicitly and
-  // show a tap-to-resume button so the gesture both seeks and starts playback.
-  Promise.resolve(v.play()).then(() => {
-    showResumeOverlay.value = false
-  }).catch(() => {
-    if (resumeTarget.value > 0) showResumeOverlay.value = true
-  })
-}
-
-function onPlay() {
-  showResumeOverlay.value = false
-}
-
-function onResumeClick() {
-  const v = videoRef.value
-  if (!v) return
-  showResumeOverlay.value = false
-  // Re-apply the resume seek inside the user gesture in case it was dropped
-  const t = resumeTarget.value
-  if (t > 0 && Math.abs(v.currentTime - t) > 5) {
-    v.currentTime = t
-  }
-  v.play().catch(() => {})
 }
 
 function onTimeUpdate() {
@@ -558,8 +514,6 @@ watch(() => route.params.fileId, (newId, oldId) => {
     currentTime.value = 0
     duration.value = 0
     playMode.value = null
-    resumeTarget.value = 0
-    showResumeOverlay.value = false
     loadFolder()
   }
 })
@@ -567,12 +521,7 @@ watch(() => route.params.fileId, (newId, oldId) => {
 
 <style scoped>
 .play-page {
-  /* Definite viewport height so the flex chain resolves and the video's
-     max-height:100% can parse (auto/min-height breaks percentage max-height).
-     dvh handles mobile URL bars; overflow hidden guarantees no page scrollbar. */
-  height: 100vh;
-  height: 100dvh;
-  overflow: hidden;
+  min-height: 100vh;
   background: #000;
   color: #fff;
   display: flex;
@@ -632,36 +581,11 @@ watch(() => route.params.fileId, (newId, oldId) => {
   align-items: center;
   background: #000;
   min-height: 0;
-  position: relative;
 }
 .video-container video {
   max-width: 100%;
   max-height: 100%;
   width: 100%;
-  /* width:100% + max-height clamp changes the box ratio; keep the picture
-     itself at the video's aspect ratio instead of stretching it. */
-  object-fit: contain;
-}
-/* Tap-to-resume overlay (shown when autoplay is blocked, e.g. mobile) */
-.resume-overlay {
-  position: absolute;
-  top: 50%;
-  left: 50%;
-  transform: translate(-50%, -50%);
-  background: rgba(0, 0, 0, 0.75);
-  border: 2px solid #4a9eff;
-  color: #fff;
-  padding: 0.9rem 1.8rem;
-  border-radius: 999px;
-  font-size: 1.05rem;
-  font-weight: 600;
-  cursor: pointer;
-  z-index: 5;
-  white-space: nowrap;
-  transition: background 0.2s;
-}
-.resume-overlay:hover {
-  background: rgba(74, 158, 255, 0.35);
 }
 .bottom-bar {
   display: flex;
