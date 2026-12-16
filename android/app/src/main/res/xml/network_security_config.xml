@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The server uses a self-signed/private CA certificate that the user has
+     installed into the Android user store (browsers trust it, apps do not by
+     default since Android 7). Explicitly trust user CAs here. -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+            <certificates src="user" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>
