@@ -119,6 +119,10 @@ public:
                              const std::string& preset = "", int audio_index = 0, int subtitle_index = -1, const std::string& external_subtitle_path = "");
     std::vector<PlayHistoryRecord> get_all_play_history();
     std::vector<PlayHistoryRecord> get_play_history_with_names(std::vector<std::pair<std::string, std::string>>& names);
+    // LWW sync upsert: update only when the incoming updated_at (UTC, "YYYY-MM-DD HH:MM:SS")
+    // is strictly greater than the stored one; leaves preset/audio/subtitle fields untouched.
+    bool upsert_play_history_lww(const std::string& folder_id, const std::string& file_id, double position, double duration,
+                                 const std::string& updated_at);
     bool delete_play_history(const std::string& folder_id);
     bool delete_all_play_history_in_folder(const std::string& folder_id);
 

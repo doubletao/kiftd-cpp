@@ -737,6 +737,26 @@ bool Database::upsert_play_history(const std::string& folder_id, const std::stri
     return ok;
 }
 
+bool Database::upsert_play_history_lww(const std::string& folder_id, const std::string& file_id, double position, double duration,
+                                       const std::string& updated_at) {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    auto stmt = prepare(
+        "INSERT INTO play_history (folder_id, file_id, position, duration, updated_at) "
+        "VALUES (?, ?, ?, ?, ?) "
+        "ON CONFLICT(folder_id) DO UPDATE SET file_id = excluded.file_id, "
+        "position = excluded.position, duration = excluded.duration, updated_at = excluded.updated_at "
+        "WHERE excluded.updated_at > play_history.updated_at");
+    if (!stmt) return false;
+    sqlite3_bind_text(stmt, 1, folder_id.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 2, file_id.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_double(stmt, 3, position);
+    sqlite3_bind_double(stmt, 4, duration);
+    sqlite3_bind_text(stmt, 5, updated_at.c_str(), -1, SQLITE_TRANSIENT);
+    bool ok = sqlite3_step(stmt) == SQLITE_DONE;
+    sqlite3_finalize(stmt);
+    return ok;
+}
+
 std::vector<PlayHistoryRecord> Database::get_all_play_history() {
     std::lock_guard<std::recursive_mutex> lock(mutex_);
     std::vector<PlayHistoryRecord> result;
