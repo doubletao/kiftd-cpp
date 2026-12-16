@@ -21,6 +21,7 @@ import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.InsertDriveFile
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -129,6 +130,7 @@ private fun formatSize(bytes: Long): String = when {
     else -> "$bytes B"
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun BrowseScreen(api: ApiClient, onLogout: () -> Unit) {
     val vm: BrowseViewModel = viewModel(factory = object : ViewModelProvider.Factory {

@@ -86,7 +86,7 @@ object PasswordCipher {
     fun encrypt(plain: String): String {
         val iv = ByteArray(IV_LEN).also { SecureRandom().nextBytes(it) }
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.ENCRYPT_MODE, key.key, GCMParameterSpec(128, iv))
+        cipher.init(Cipher.ENCRYPT_MODE, key, GCMParameterSpec(128, iv))
         val ciphertext = cipher.doFinal(plain.toByteArray(Charsets.UTF_8))
         return Base64.encodeToString(iv + ciphertext, Base64.NO_WRAP)
     }
@@ -95,7 +95,7 @@ object PasswordCipher {
         val data = Base64.decode(encoded, Base64.NO_WRAP)
         require(data.size > IV_LEN) { "ciphertext too short" }
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.DECRYPT_MODE, key.key, GCMParameterSpec(128, data, 0, IV_LEN))
+        cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, data, 0, IV_LEN))
         return String(cipher.doFinal(data, IV_LEN, data.size - IV_LEN), Charsets.UTF_8)
     }
 }
