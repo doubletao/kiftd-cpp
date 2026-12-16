@@ -29,6 +29,13 @@ Thumbs.db
 web/node_modules/
 web/dist/
 
+# Android
+android/.gradle/
+android/local.properties
+android/.idea/
+android/*.iml
+android/app/build/
+
 # Temp
 *.tmp
 /tmp/
