@@ -39,6 +39,7 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
@@ -59,6 +60,7 @@ fun PlayerScreen(
     folderName: String,
     session: SessionStore,
     progressStore: ProgressStore,
+    localPath: String? = null,
     onClose: () -> Unit
 ) {
     val context = LocalContext.current
@@ -85,19 +87,23 @@ fun PlayerScreen(
         }
     }
 
-    // OkHttp's cookie jar does not apply to the player's own HTTP stack,
-    // so the session cookie must be attached manually.
+    // Local cache plays from disk (no cookie needed); network playback needs the
+    // session cookie attached manually because OkHttp's jar does not cover ExoPlayer.
     val player = remember {
-        val cookie = session.cookie
-        Logger.i("Player", "create file=${file.name} id=${file.id} cookie=${cookie.isNotEmpty()}")
-        val httpFactory = DefaultHttpDataSource.Factory()
-            .setConnectTimeoutMs(15_000)
-            .setReadTimeoutMs(30_000)
-            .setDefaultRequestProperties(
-                if (cookie.isNotEmpty()) mapOf("Cookie" to "kiftd_user=$cookie") else emptyMap()
-            )
+        Logger.i("Player", "create file=${file.name} id=${file.id} local=${localPath != null}")
+        val mediaFactory = if (localPath != null) {
+            DefaultDataSource.Factory(context)
+        } else {
+            val cookie = session.cookie
+            DefaultHttpDataSource.Factory()
+                .setConnectTimeoutMs(15_000)
+                .setReadTimeoutMs(30_000)
+                .setDefaultRequestProperties(
+                    if (cookie.isNotEmpty()) mapOf("Cookie" to "kiftd_user=$cookie") else emptyMap()
+                )
+        }
         ExoPlayer.Builder(context)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(httpFactory))
+            .setMediaSourceFactory(DefaultMediaSourceFactory(mediaFactory))
             .build()
             .also { exo ->
                 exo.addListener(object : Player.Listener {
@@ -117,11 +123,11 @@ fun PlayerScreen(
             }
     }
 
-    // Attach media, then resume: same-file progress only, skip near-start and near-end
     LaunchedEffect(player) {
-        val url = session.serverUrl + "/api/files/" + file.id + "/preview"
-        Logger.i("Player", "media url=$url")
-        player.setMediaItem(MediaItem.fromUri(url))
+        val uri = localPath?.let { "file://$it" }
+            ?: (session.serverUrl + "/api/files/" + file.id + "/preview")
+        Logger.i("Player", "media uri=$uri")
+        player.setMediaItem(MediaItem.fromUri(uri))
 
         val saved = progressStore.get(folderId)
         Logger.i(

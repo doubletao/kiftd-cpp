@@ -515,11 +515,20 @@ void register_file_routes(crow::SimpleApp& app, Database& db, FileStore& store, 
         std::string path = store.get_path(file.disk_name);
         if (!fs::exists(path)) return crow::response(404, R"({"error":"file missing on disk"})");
 
-        // Stream file
+        std::string ct = get_content_type(file.name);
+
+        // Range support so mobile clients can resume interrupted downloads
         crow::response res;
+        if (make_range_response(req, path, ct, res)) {
+            res.add_header("Content-Disposition", content_disposition_attachment(file.name));
+            return res;
+        }
+
+        // No Range header: stream the whole file
         res.set_static_file_info(path);
         res.add_header("Content-Disposition", content_disposition_attachment(file.name));
-        res.add_header("Content-Type", get_content_type(file.name));
+        res.add_header("Content-Type", ct);
+        res.add_header("Accept-Ranges", "bytes");
         return res;
     });
 

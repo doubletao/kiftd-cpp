@@ -3,6 +3,7 @@ package com.kiftd.app
 import android.app.Application
 import com.kiftd.app.data.ApiClient
 import com.kiftd.app.data.AppDatabase
+import com.kiftd.app.data.Downloader
 import com.kiftd.app.data.ProgressStore
 import com.kiftd.app.data.SessionStore
 import com.kiftd.app.util.CrashHandler
@@ -15,6 +16,8 @@ class KiftdApp : Application() {
         private set
     lateinit var progressStore: ProgressStore
         private set
+    lateinit var downloader: Downloader
+        private set
 
     override fun onCreate() {
         super.onCreate()
@@ -22,7 +25,9 @@ class KiftdApp : Application() {
         Thread.setDefaultUncaughtExceptionHandler(CrashHandler(this))
         session = SessionStore(this)
         api = ApiClient(session)
-        progressStore = ProgressStore(AppDatabase.get(this))
+        val db = AppDatabase.get(this)
+        progressStore = ProgressStore(db)
+        downloader = Downloader(api, db, this)
         Logger.i(
             "App",
             "created server=${session.serverUrl.ifEmpty { "(unset)" }} session=${session.hasSession} " +

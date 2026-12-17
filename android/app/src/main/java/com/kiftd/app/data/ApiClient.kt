@@ -21,7 +21,8 @@ class ApiClient(private val session: SessionStore) {
 
     private val json = Json { ignoreUnknownKeys = true }
 
-    private val client: OkHttpClient = OkHttpClient.Builder()
+    // Shared with Downloader so downloads reuse the session cookie jar
+    internal val http: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(60, TimeUnit.SECONDS)
         .cookieJar(object : CookieJar {
@@ -46,6 +47,8 @@ class ApiClient(private val session: SessionStore) {
         })
         .build()
 
+    internal fun serverUrl(): String = session.serverUrl.trimEnd('/')
+
     private fun absolute(path: String): String = session.serverUrl.trimEnd('/') + path
 
     private suspend fun call(method: String, path: String, body: String? = null): Pair<Int, String> =
@@ -54,7 +57,7 @@ class ApiClient(private val session: SessionStore) {
             val request = Request.Builder().url(absolute(path)).method(method, requestBody).build()
             val started = System.currentTimeMillis()
             try {
-                client.newCall(request).execute().use { resp ->
+                http.newCall(request).execute().use { resp ->
                     val text = resp.body?.string() ?: ""
                     val ms = System.currentTimeMillis() - started
                     if (resp.code >= 400) {

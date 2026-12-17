@@ -1,6 +1,11 @@
 package com.kiftd.app.ui
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,12 +21,19 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Logout
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DownloadForOffline
 import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.InsertDriveFile
+import androidx.compose.material.icons.filled.PlaylistAddCheck
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Storage
+import androidx.compose.material3.BottomAppBar
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -34,9 +46,11 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -44,18 +58,22 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.kiftd.app.KiftdApp
 import com.kiftd.app.data.ApiClient
+import com.kiftd.app.data.DownloadService
 import com.kiftd.app.data.FileItem
 import com.kiftd.app.data.FolderBrief
 import com.kiftd.app.data.FolderItem
+import com.kiftd.app.data.OfflineFileEntity
 import com.kiftd.app.data.Pagination
 import com.kiftd.app.data.PlayProgressEntity
 import com.kiftd.app.util.Logger
@@ -176,12 +194,14 @@ private val VIDEO_EXTS = setOf(
 
 private fun fileExt(name: String): String = name.substringAfterLast('.', "").lowercase()
 
-private fun formatSize(bytes: Long): String = when {
+internal fun formatSize(bytes: Long): String = when {
     bytes >= 1L shl 30 -> "%.1f GB".format(bytes / (1L shl 30).toDouble())
     bytes >= 1L shl 20 -> "%.1f MB".format(bytes / (1L shl 20).toDouble())
     bytes >= 1L shl 10 -> "%.1f KB".format(bytes / (1L shl 10).toDouble())
     else -> "$bytes B"
 }
+
+private val CACHED_GREEN = Color(0xFF2E7D32)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -196,7 +216,48 @@ fun BrowseScreen(api: ApiClient, onLogout: () -> Unit) {
     val context = LocalContext.current
     val app = remember(context) { context.applicationContext as KiftdApp }
     var playingFile by remember { mutableStateOf<FileItem?>(null) }
+    var playingLocal by remember { mutableStateOf<String?>(null) }
     var showHistory by remember { mutableStateOf(false) }
+    var showOffline by remember { mutableStateOf(false) }
+    var selectMode by remember { mutableStateOf(false) }
+    var selectedIds by remember { mutableStateOf(setOf<String>()) }
+
+    val progressMap by app.downloader.progress.collectAsState()
+    val cachedIds by app.downloader.cachedIds.collectAsState()
+
+    val notifLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted -> Logger.i("Browse", "POST_NOTIFICATIONS granted=$granted") }
+
+    fun downloadFiles(files: List<FileItem>) {
+        if (files.isEmpty()) return
+        val folderId = state.current.id
+        val folderName = state.current.name
+        val videos = files.filter { fileExt(it.name) in VIDEO_EXTS }
+        val others = files.filterNot { fileExt(it.name) in VIDEO_EXTS }
+        Logger.i(
+            "Browse",
+            "download queued videos=${videos.size} others=${others.size} folder=$folderName"
+        )
+        scope.launch {
+            if (videos.isNotEmpty()) {
+                app.downloader.enqueue(videos, folderId, folderName, OfflineFileEntity.TARGET_CACHE)
+            }
+            if (others.isNotEmpty()) {
+                app.downloader.enqueue(others, folderId, folderName, OfflineFileEntity.TARGET_SAVE)
+            }
+            DownloadService.start(context)
+            if (Build.VERSION.SDK_INT >= 33 &&
+                ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
+                PackageManager.PERMISSION_GRANTED
+            ) {
+                notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+            selectMode = false
+            selectedIds = emptySet()
+            snackbar.showSnackbar("Queued ${files.size} file(s) for download")
+        }
+    }
 
     LaunchedEffect(state.files, vm.pendingPlayFileId) {
         val id = vm.pendingPlayFileId ?: return@LaunchedEffect
@@ -206,46 +267,96 @@ fun BrowseScreen(api: ApiClient, onLogout: () -> Unit) {
         }
     }
 
-    BackHandler(enabled = state.canGoBack && playingFile == null && !showHistory) { vm.goBack() }
+    BackHandler(enabled = playingFile == null && !showHistory && !showOffline) {
+        if (selectMode) {
+            selectMode = false
+            selectedIds = emptySet()
+        } else if (state.canGoBack) {
+            vm.goBack()
+        }
+    }
 
     Box(Modifier.fillMaxSize()) {
     Scaffold(
         snackbarHost = { SnackbarHost(snackbar) },
         topBar = {
             TopAppBar(
-                title = { Text(state.current.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                title = {
+                    Text(
+                        if (selectMode) "${selectedIds.size} selected" else state.current.name,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                },
                 navigationIcon = {
-                    if (state.canGoBack) {
-                        IconButton(onClick = { vm.goBack() }) {
+                    when {
+                        selectMode -> IconButton(onClick = {
+                            selectMode = false
+                            selectedIds = emptySet()
+                        }) {
+                            Icon(Icons.Default.Close, contentDescription = "Exit select")
+                        }
+
+                        state.canGoBack -> IconButton(onClick = { vm.goBack() }) {
                             Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                         }
                     }
                 },
                 actions = {
-                    IconButton(onClick = { showHistory = true }) {
-                        Icon(Icons.Default.History, contentDescription = "History")
-                    }
-                    IconButton(onClick = {
-                        val result = Logger.exportToDownloads(context)
-                        scope.launch {
-                            snackbar.showSnackbar(
-                                result.fold(
-                                    { "Log saved to Download/$it" },
-                                    { "Log export failed: ${it.message}" }
-                                )
-                            )
+                    if (selectMode) {
+                        IconButton(onClick = {
+                            val all = state.files.map { it.id }.toSet()
+                            selectedIds = if (selectedIds == all) emptySet() else all
+                        }) {
+                            Icon(Icons.Default.PlaylistAddCheck, contentDescription = "Select all")
                         }
-                    }) {
-                        Icon(Icons.Default.FileDownload, contentDescription = "Export log")
-                    }
-                    IconButton(onClick = { vm.refresh() }) {
-                        Icon(Icons.Default.Refresh, contentDescription = "Refresh")
-                    }
-                    IconButton(onClick = { onLogout() }) {
-                        Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = "Logout")
+                    } else {
+                        IconButton(onClick = { selectMode = true }) {
+                            Icon(Icons.Default.PlaylistAddCheck, contentDescription = "Select")
+                        }
+                        IconButton(onClick = { showOffline = true }) {
+                            Icon(Icons.Default.Storage, contentDescription = "Offline cache")
+                        }
+                        IconButton(onClick = { showHistory = true }) {
+                            Icon(Icons.Default.History, contentDescription = "History")
+                        }
+                        IconButton(onClick = {
+                            val result = Logger.exportToDownloads(context)
+                            scope.launch {
+                                snackbar.showSnackbar(
+                                    result.fold(
+                                        { "Log saved to Download/$it" },
+                                        { "Log export failed: ${it.message}" }
+                                    )
+                                )
+                            }
+                        }) {
+                            Icon(Icons.Default.FileDownload, contentDescription = "Export log")
+                        }
+                        IconButton(onClick = { vm.refresh() }) {
+                            Icon(Icons.Default.Refresh, contentDescription = "Refresh")
+                        }
+                        IconButton(onClick = { onLogout() }) {
+                            Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = "Logout")
+                        }
                     }
                 }
             )
+        },
+        bottomBar = {
+            if (selectMode) {
+                BottomAppBar {
+                    Text(
+                        "${selectedIds.size} selected",
+                        modifier = Modifier.padding(horizontal = 16.dp)
+                    )
+                    Spacer(Modifier.weight(1f))
+                    TextButton(
+                        onClick = { downloadFiles(state.files.filter { it.id in selectedIds }) },
+                        enabled = selectedIds.isNotEmpty()
+                    ) { Text("Download") }
+                }
+            }
         }
     ) { padding ->
         val body = Modifier.padding(padding)
@@ -275,26 +386,84 @@ fun BrowseScreen(api: ApiClient, onLogout: () -> Unit) {
                                 Icon(Icons.Default.Folder, null, tint = MaterialTheme.colorScheme.primary)
                             },
                             trailingContent = { Icon(Icons.Default.ChevronRight, null) },
-                            modifier = Modifier.clickable { vm.openFolder(folder) }
+                            modifier = Modifier.clickable {
+                                if (selectMode) return@clickable
+                                vm.openFolder(folder)
+                            }
                         )
                         HorizontalDivider()
                     }
                     items(state.files, key = { "file-${it.id}" }) { file ->
+                        val isVideo = fileExt(file.name) in VIDEO_EXTS
+                        val prog = progressMap[file.id]
+                        val cached = file.id in cachedIds
                         ListItem(
                             headlineContent = {
                                 Text(file.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             },
-                            supportingContent = { Text(formatSize(file.size)) },
-                            leadingContent = { Icon(Icons.Default.InsertDriveFile, null) },
-                            modifier = Modifier.clickable {
-                                when (val ext = fileExt(file.name)) {
-                                    in VIDEO_EXTS -> playingFile = file
-                                    "pdf" -> scope.launch {
-                                        snackbar.showSnackbar("PDF viewer arrives in M5")
-                                    }
+                            supportingContent = {
+                                when {
+                                    prog != null -> Text(
+                                        "Downloading ${formatSize(prog.received)}" +
+                                            (if (prog.total > 0) " / ${formatSize(prog.total)}" else "")
+                                    )
 
-                                    else -> scope.launch {
-                                        snackbar.showSnackbar("Download arrives in M4")
+                                    else -> Text(formatSize(file.size))
+                                }
+                            },
+                            leadingContent = {
+                                if (selectMode) {
+                                    Checkbox(
+                                        checked = file.id in selectedIds,
+                                        onCheckedChange = { checked ->
+                                            selectedIds = if (checked) selectedIds + file.id
+                                            else selectedIds - file.id
+                                        }
+                                    )
+                                } else {
+                                    Icon(Icons.Default.InsertDriveFile, null)
+                                }
+                            },
+                            trailingContent = {
+                                when {
+                                    selectMode -> {}
+
+                                    prog != null -> Text(
+                                        if (prog.total > 0) "${(prog.received * 100 / prog.total).toInt()}%" else "…",
+                                        style = MaterialTheme.typography.labelMedium
+                                    )
+
+                                    cached && isVideo -> Icon(
+                                        Icons.Default.CheckCircle,
+                                        "Cached",
+                                        tint = CACHED_GREEN
+                                    )
+
+                                    else -> IconButton(onClick = { downloadFiles(listOf(file)) }) {
+                                        Icon(
+                                            if (isVideo) Icons.Default.DownloadForOffline
+                                            else Icons.Default.FileDownload,
+                                            "Download"
+                                        )
+                                    }
+                                }
+                            },
+                            modifier = Modifier.clickable {
+                                if (selectMode) {
+                                    selectedIds = if (file.id in selectedIds) selectedIds - file.id
+                                    else selectedIds + file.id
+                                } else {
+                                    when (fileExt(file.name)) {
+                                        in VIDEO_EXTS -> scope.launch {
+                                            playingLocal = app.downloader.cachedPath(file.id)
+                                            playingFile = file
+                                        }
+
+                                        "pdf" -> scope.launch {
+                                            snackbar.showSnackbar("PDF viewer arrives in M5")
+                                        }
+
+                                        else -> downloadFiles(listOf(file))
                                     }
                                 }
                             }
@@ -330,7 +499,11 @@ fun BrowseScreen(api: ApiClient, onLogout: () -> Unit) {
             folderName = state.current.name,
             session = app.session,
             progressStore = app.progressStore,
-            onClose = { playingFile = null }
+            localPath = playingLocal,
+            onClose = {
+                playingFile = null
+                playingLocal = null
+            }
         )
     }
 
@@ -341,6 +514,18 @@ fun BrowseScreen(api: ApiClient, onLogout: () -> Unit) {
             onPlay = { item ->
                 showHistory = false
                 vm.openHistory(item)
+            }
+        )
+    }
+
+    if (showOffline) {
+        OfflineScreen(
+            downloader = app.downloader,
+            onBack = { showOffline = false },
+            onPlay = { item ->
+                showOffline = false
+                playingLocal = item.path
+                playingFile = FileItem(id = item.fileId, name = item.name, size = item.size)
             }
         )
     }

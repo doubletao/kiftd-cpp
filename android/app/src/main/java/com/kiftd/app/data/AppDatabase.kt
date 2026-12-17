@@ -43,9 +43,52 @@ interface PlayProgressDao {
     suspend fun delete(folderId: String)
 }
 
-@Database(entities = [PlayProgressEntity::class], version = 2, exportSchema = false)
+@Entity(tableName = "offline_file")
+data class OfflineFileEntity(
+    @PrimaryKey val fileId: String,
+    val folderId: String,
+    val folderName: String,
+    val name: String,
+    val size: Long,
+    val path: String = "",
+    val status: Int = ST_DOWNLOADING,
+    val target: Int = TARGET_CACHE
+) {
+    companion object {
+        const val ST_DOWNLOADING = 0
+        const val ST_DONE = 1
+        const val ST_FAILED = 2
+        const val TARGET_CACHE = 0   // offline video cache in app storage
+        const val TARGET_SAVE = 1    // save to public Download directory
+    }
+}
+
+@Dao
+interface OfflineFileDao {
+    @Query("SELECT * FROM offline_file WHERE fileId = :fileId")
+    suspend fun get(fileId: String): OfflineFileEntity?
+
+    @Query("SELECT * FROM offline_file WHERE status = 1 AND target = 0 ORDER BY name")
+    suspend fun getCompletedCache(): List<OfflineFileEntity>
+
+    @Query("SELECT fileId FROM offline_file WHERE status = 1 AND target = 0")
+    suspend fun getCachedIds(): List<String>
+
+    @Upsert
+    suspend fun upsert(record: OfflineFileEntity)
+
+    @Query("DELETE FROM offline_file WHERE fileId = :fileId")
+    suspend fun delete(fileId: String)
+}
+
+@Database(
+    entities = [PlayProgressEntity::class, OfflineFileEntity::class],
+    version = 3,
+    exportSchema = false
+)
 abstract class AppDatabase : RoomDatabase() {
     abstract fun playProgressDao(): PlayProgressDao
+    abstract fun offlineFileDao(): OfflineFileDao
 
     companion object {
         @Volatile
