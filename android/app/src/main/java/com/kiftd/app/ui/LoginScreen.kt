@@ -32,6 +32,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.kiftd.app.data.ApiClient
 import com.kiftd.app.data.SessionStore
+import com.kiftd.app.util.Logger
 import kotlinx.coroutines.launch
 
 @Composable
@@ -55,8 +56,10 @@ fun LoginScreen(api: ApiClient, session: SessionStore, onLoggedIn: () -> Unit) {
         scope.launch {
             try {
                 session.serverUrl = normalized
+                Logger.i("Login", "login user=${username.trim()} server=$normalized")
                 val err = api.login(username.trim(), SessionStore.sha256Hex(password))
                 if (err != null) {
+                    Logger.e("Login", "login failed: $err")
                     error = err
                     loading = false
                 } else {
@@ -65,10 +68,12 @@ fun LoginScreen(api: ApiClient, session: SessionStore, onLoggedIn: () -> Unit) {
                     } else {
                         session.clearCredentials()
                     }
+                    Logger.i("Login", "login ok remember=$remember")
                     password = ""
                     onLoggedIn()
                 }
             } catch (e: Exception) {
+                Logger.e("Login", "login exception", e)
                 error = e.message ?: "login failed"
                 loading = false
             }

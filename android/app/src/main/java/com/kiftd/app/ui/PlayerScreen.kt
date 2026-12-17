@@ -45,6 +45,7 @@ import androidx.media3.ui.PlayerView
 import com.kiftd.app.data.FileItem
 import com.kiftd.app.data.ProgressStore
 import com.kiftd.app.data.SessionStore
+import com.kiftd.app.util.Logger
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -86,6 +87,7 @@ fun PlayerScreen(
     // so the session cookie must be attached manually.
     val player = remember {
         val cookie = session.cookie
+        Logger.i("Player", "create file=${file.name} id=${file.id} cookie=${cookie.isNotEmpty()}")
         val httpFactory = DefaultHttpDataSource.Factory()
             .setConnectTimeoutMs(15_000)
             .setReadTimeoutMs(30_000)
@@ -98,7 +100,16 @@ fun PlayerScreen(
             .also { exo ->
                 exo.addListener(object : Player.Listener {
                     override fun onPlayerError(error: PlaybackException) {
+                        Logger.e("Player", "onPlayerError ${error.errorCodeName}: ${error.message}", error)
                         errorText = error.errorCodeName
+                    }
+
+                    override fun onPlaybackStateChanged(playbackState: Int) {
+                        when (playbackState) {
+                            Player.STATE_READY -> Logger.i("Player", "STATE_READY duration=${exo.duration}ms")
+                            Player.STATE_ENDED -> Logger.i("Player", "STATE_ENDED")
+                            Player.STATE_BUFFERING -> Logger.d("Player", "STATE_BUFFERING")
+                        }
                     }
                 })
             }
@@ -107,9 +118,15 @@ fun PlayerScreen(
     // Resume: same-file progress only, skip near-start and near-end positions
     LaunchedEffect(player) {
         val saved = progressStore.get(folderId)
+        Logger.i(
+            "Player",
+            "resume check folder=$folderId saved=" +
+                (saved?.let { "file=${it.fileId} pos=${it.position}" } ?: "none")
+        )
         if (saved != null && saved.fileId == file.id && saved.position > 5.0 &&
             (saved.duration <= 0.0 || saved.position < saved.duration - 5.0)
         ) {
+            Logger.i("Player", "seekTo ${saved.position}s")
             player.seekTo((saved.position * 1000).toLong())
         }
         player.prepare()
@@ -136,6 +153,7 @@ fun PlayerScreen(
         onDispose {
             val position = player.currentPosition
             val duration = player.duration
+            Logger.i("Player", "dispose pos=${position}ms dur=${duration}ms, saving")
             CoroutineScope(Dispatchers.IO).launch {
                 progressStore.save(
                     folderId, file.id,

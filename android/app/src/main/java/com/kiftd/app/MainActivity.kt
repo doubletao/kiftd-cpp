@@ -20,6 +20,7 @@ import com.kiftd.app.data.SessionStore
 import com.kiftd.app.ui.BrowseScreen
 import com.kiftd.app.ui.LoginScreen
 import com.kiftd.app.ui.theme.KiftdTheme
+import com.kiftd.app.util.Logger
 import kotlinx.coroutines.launch
 
 sealed interface SessionState {
@@ -39,25 +40,35 @@ class MainViewModel(private val api: ApiClient, private val session: SessionStor
     fun refresh() {
         viewModelScope.launch {
             if (!session.hasSession) {
+                Logger.i("Session", "no stored session -> LoggedOut")
                 state = SessionState.LoggedOut
                 return@launch
             }
             state = try {
-                api.me()
+                val me = api.me()
+                Logger.i("Session", "me ok user=${me.username} role=${me.role} -> LoggedIn")
                 SessionState.LoggedIn
             } catch (e: Exception) {
                 // Offline with a stored cookie: enter optimistically so cached content stays reachable
-                if (e.message == "not logged in") SessionState.LoggedOut else SessionState.LoggedIn
+                if (e.message == "not logged in") {
+                    Logger.i("Session", "cookie rejected -> LoggedOut")
+                    SessionState.LoggedOut
+                } else {
+                    Logger.w("Session", "me failed (${e.message}), entering optimistically")
+                    SessionState.LoggedIn
+                }
             }
         }
     }
 
     fun onLoggedIn() {
+        Logger.i("Session", "login success -> LoggedIn")
         state = SessionState.LoggedIn
     }
 
     fun onLogout() {
         viewModelScope.launch {
+            Logger.i("Session", "logout")
             api.logout()
             state = SessionState.LoggedOut
         }

@@ -17,6 +17,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.InsertDriveFile
 import androidx.compose.material.icons.filled.Refresh
@@ -54,6 +55,7 @@ import com.kiftd.app.data.FileItem
 import com.kiftd.app.data.FolderBrief
 import com.kiftd.app.data.FolderItem
 import com.kiftd.app.data.Pagination
+import com.kiftd.app.util.Logger
 import kotlinx.coroutines.launch
 
 internal data class BrowseUiState(
@@ -79,11 +81,17 @@ internal class BrowseViewModel(private val api: ApiClient) : ViewModel() {
 
     fun load(page: Int = 1) {
         val folderId = state.stack.last().id
+        Logger.i("Browse", "load folder=$folderId page=$page")
         viewModelScope.launch {
             if (page == 1) state = state.copy(loading = true, error = null)
             else state = state.copy(loadingMore = true, error = null)
             try {
                 val resp = api.folders(folderId, page)
+                Logger.i(
+                    "Browse",
+                    "folder=$folderId page=$page -> ${resp.folders.size} folders " +
+                        "${resp.files.size} files / ${resp.pagination.totalFiles} total"
+                )
                 state = if (page == 1) {
                     state.copy(
                         loading = false,
@@ -99,12 +107,14 @@ internal class BrowseViewModel(private val api: ApiClient) : ViewModel() {
                     )
                 }
             } catch (e: Exception) {
+                Logger.e("Browse", "load folder=$folderId page=$page failed", e)
                 state = state.copy(loading = false, loadingMore = false, error = e.message ?: "load failed")
             }
         }
     }
 
     fun openFolder(folder: FolderItem) {
+        Logger.i("Browse", "open folder=${folder.id} name=${folder.name}")
         state = state.copy(stack = state.stack + FolderBrief(folder.id, folder.name))
         load(1)
     }
@@ -118,6 +128,7 @@ internal class BrowseViewModel(private val api: ApiClient) : ViewModel() {
     fun goBack(): Boolean {
         if (state.stack.size <= 1) return false
         state = state.copy(stack = state.stack.dropLast(1))
+        Logger.i("Browse", "back -> folder=${state.stack.last().id}")
         load(1)
         return true
     }
@@ -169,6 +180,19 @@ fun BrowseScreen(api: ApiClient, onLogout: () -> Unit) {
                     }
                 },
                 actions = {
+                    IconButton(onClick = {
+                        val result = Logger.exportToDownloads(context)
+                        scope.launch {
+                            snackbar.showSnackbar(
+                                result.fold(
+                                    { "Log saved to Download/$it" },
+                                    { "Log export failed: ${it.message}" }
+                                )
+                            )
+                        }
+                    }) {
+                        Icon(Icons.Default.FileDownload, contentDescription = "Export log")
+                    }
                     IconButton(onClick = { vm.refresh() }) {
                         Icon(Icons.Default.Refresh, contentDescription = "Refresh")
                     }

@@ -12,6 +12,7 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import com.kiftd.app.util.Logger
 
 class ApiException(message: String) : IOException(message)
 
@@ -50,11 +51,20 @@ class ApiClient(private val session: SessionStore) {
         withContext(Dispatchers.IO) {
             val requestBody = body?.toRequestBody("application/json; charset=utf-8".toMediaType())
             val request = Request.Builder().url(absolute(path)).method(method, requestBody).build()
+            val started = System.currentTimeMillis()
             try {
                 client.newCall(request).execute().use { resp ->
-                    resp.code to (resp.body?.string() ?: "")
+                    val text = resp.body?.string() ?: ""
+                    val ms = System.currentTimeMillis() - started
+                    if (resp.code >= 400) {
+                        Logger.e("Api", "$method $path -> ${resp.code} (${ms}ms) ${text.take(300)}")
+                    } else {
+                        Logger.i("Api", "$method $path -> ${resp.code} (${ms}ms)")
+                    }
+                    resp.code to text
                 }
             } catch (e: IOException) {
+                Logger.e("Api", "$method $path failed after ${System.currentTimeMillis() - started}ms", e)
                 throw ApiException(e.message ?: "network error")
             }
         }
