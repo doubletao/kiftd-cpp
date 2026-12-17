@@ -4,6 +4,7 @@ import java.io.IOException
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
 import okhttp3.Cookie
 import okhttp3.CookieJar
@@ -95,5 +96,12 @@ class ApiClient(private val session: SessionStore) {
         val (code, text) = call("GET", "/api/folders/$folderId?page=$page&page_size=$pageSize")
         if (code != 200) throw ApiException(errorOf(text, code))
         return json.decodeFromString(FolderResponse.serializer(), text)
+    }
+
+    suspend fun syncPlayHistory(records: List<SyncRecord>): List<PlayHistoryItem> {
+        val body = json.encodeToString(SyncRequest.serializer(), SyncRequest(records))
+        val (code, text) = call("POST", "/api/play-history/sync", body)
+        if (code != 200) throw ApiException(errorOf(text, code))
+        return json.decodeFromString(ListSerializer(PlayHistoryItem.serializer()), text)
     }
 }

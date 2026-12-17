@@ -19,6 +19,7 @@ import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.InsertDriveFile
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.CircularProgressIndicator
@@ -55,6 +56,7 @@ import com.kiftd.app.data.FileItem
 import com.kiftd.app.data.FolderBrief
 import com.kiftd.app.data.FolderItem
 import com.kiftd.app.data.Pagination
+import com.kiftd.app.data.PlayProgressEntity
 import com.kiftd.app.util.Logger
 import kotlinx.coroutines.launch
 
@@ -74,6 +76,8 @@ internal data class BrowseUiState(
 internal class BrowseViewModel(private val api: ApiClient) : ViewModel() {
     var state by mutableStateOf(BrowseUiState())
         private set
+
+    var pendingPlayFileId by mutableStateOf<String?>(null)
 
     init {
         load(1)
@@ -133,6 +137,34 @@ internal class BrowseViewModel(private val api: ApiClient) : ViewModel() {
         return true
     }
 
+    /** Rebuild the folder stack from the server breadcrumb and open the history file. */
+    fun openHistory(item: PlayProgressEntity) {
+        viewModelScope.launch {
+            try {
+                Logger.i("Browse", "history jump folder=${item.folderId} file=${item.fileId}")
+                val resp = api.folders(item.folderId)
+                val stack = buildList {
+                    add(FolderBrief("root", "ROOT"))
+                    for (b in resp.breadcrumb) {
+                        if (b.id.isNotEmpty() && b.id != "root" && b.id != item.folderId) add(b)
+                    }
+                    add(FolderBrief(item.folderId, item.folderName.ifEmpty { item.folderId }))
+                }
+                pendingPlayFileId = item.fileId
+                state = state.copy(
+                    stack = stack,
+                    folders = emptyList(),
+                    files = emptyList(),
+                    pagination = null,
+                    error = null
+                )
+                load(1)
+            } catch (e: Exception) {
+                Logger.e("Browse", "history jump failed", e)
+            }
+        }
+    }
+
     fun refresh() = load(1)
 }
 
@@ -163,8 +195,17 @@ fun BrowseScreen(api: ApiClient, onLogout: () -> Unit) {
     val context = LocalContext.current
     val app = remember(context) { context.applicationContext as KiftdApp }
     var playingFile by remember { mutableStateOf<FileItem?>(null) }
+    var showHistory by remember { mutableStateOf(false) }
 
-    BackHandler(enabled = state.canGoBack && playingFile == null) { vm.goBack() }
+    LaunchedEffect(state.files, vm.pendingPlayFileId) {
+        val id = vm.pendingPlayFileId ?: return@LaunchedEffect
+        state.files.find { it.id == id }?.let {
+            playingFile = it
+            vm.pendingPlayFileId = null
+        }
+    }
+
+    BackHandler(enabled = state.canGoBack && playingFile == null && !showHistory) { vm.goBack() }
 
     Box(Modifier.fillMaxSize()) {
     Scaffold(
@@ -180,6 +221,9 @@ fun BrowseScreen(api: ApiClient, onLogout: () -> Unit) {
                     }
                 },
                 actions = {
+                    IconButton(onClick = { showHistory = true }) {
+                        Icon(Icons.Default.History, contentDescription = "History")
+                    }
                     IconButton(onClick = {
                         val result = Logger.exportToDownloads(context)
                         scope.launch {
@@ -282,9 +326,21 @@ fun BrowseScreen(api: ApiClient, onLogout: () -> Unit) {
         PlayerScreen(
             file = file,
             folderId = state.current.id,
+            folderName = state.current.name,
             session = app.session,
             progressStore = app.progressStore,
             onClose = { playingFile = null }
+        )
+    }
+
+    if (showHistory) {
+        HistoryScreen(
+            progressStore = app.progressStore,
+            onBack = { showHistory = false },
+            onPlay = { item ->
+                showHistory = false
+                vm.openHistory(item)
+            }
         )
     }
     }

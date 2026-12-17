@@ -56,6 +56,7 @@ import kotlinx.coroutines.launch
 fun PlayerScreen(
     file: FileItem,
     folderId: String,
+    folderName: String,
     session: SessionStore,
     progressStore: ProgressStore,
     onClose: () -> Unit
@@ -147,7 +148,9 @@ fun PlayerScreen(
                 progressStore.save(
                     folderId, file.id,
                     player.currentPosition / 1000.0,
-                    if (duration > 0) duration / 1000.0 else 0.0
+                    if (duration > 0) duration / 1000.0 else 0.0,
+                    fileName = file.name,
+                    folderName = folderName
                 )
             }
         }
@@ -166,7 +169,9 @@ fun PlayerScreen(
                 progressStore.save(
                     folderId, file.id,
                     position / 1000.0,
-                    if (duration > 0) duration / 1000.0 else 0.0
+                    if (duration > 0) duration / 1000.0 else 0.0,
+                    fileName = file.name,
+                    folderName = folderName
                 )
             }
             player.release()

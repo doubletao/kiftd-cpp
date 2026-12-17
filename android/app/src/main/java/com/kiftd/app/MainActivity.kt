@@ -16,6 +16,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.kiftd.app.data.ApiClient
+import com.kiftd.app.data.ProgressStore
 import com.kiftd.app.data.SessionStore
 import com.kiftd.app.ui.BrowseScreen
 import com.kiftd.app.ui.LoginScreen
@@ -29,7 +30,11 @@ sealed interface SessionState {
     data object LoggedIn : SessionState
 }
 
-class MainViewModel(private val api: ApiClient, private val session: SessionStore) : ViewModel() {
+class MainViewModel(
+    private val api: ApiClient,
+    private val session: SessionStore,
+    private val progressStore: ProgressStore
+) : ViewModel() {
     var state by mutableStateOf<SessionState>(SessionState.Checking)
         private set
 
@@ -58,12 +63,24 @@ class MainViewModel(private val api: ApiClient, private val session: SessionStor
                     SessionState.LoggedIn
                 }
             }
+            if (state == SessionState.LoggedIn) syncPlayProgress()
         }
     }
 
     fun onLoggedIn() {
         Logger.i("Session", "login success -> LoggedIn")
         state = SessionState.LoggedIn
+        syncPlayProgress()
+    }
+
+    private fun syncPlayProgress() {
+        viewModelScope.launch {
+            try {
+                progressStore.syncWithServer(api)
+            } catch (e: Exception) {
+                Logger.e("Sync", "play progress sync failed", e)
+            }
+        }
     }
 
     fun onLogout() {
@@ -82,7 +99,7 @@ class MainActivity : ComponentActivity() {
         setContent {
             KiftdTheme {
                 val vm: MainViewModel = viewModelFactory {
-                    MainViewModel(app.api, app.session)
+                    MainViewModel(app.api, app.session, app.progressStore)
                 }
                 when (vm.state) {
                     SessionState.Checking -> Box(Modifier.fillMaxSize(), Alignment.Center) {

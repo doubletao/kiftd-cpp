@@ -14,6 +14,8 @@ import androidx.room.Upsert
 data class PlayProgressEntity(
     @PrimaryKey val folderId: String,
     val fileId: String,
+    val fileName: String = "",
+    val folderName: String = "",
     val position: Double,
     val duration: Double,
     val updatedAt: String,
@@ -28,8 +30,8 @@ interface PlayProgressDao {
     @Query("SELECT * FROM play_progress WHERE dirty = 1")
     suspend fun getDirty(): List<PlayProgressEntity>
 
-    @Query("SELECT * FROM play_progress")
-    suspend fun getAll(): List<PlayProgressEntity>
+    @Query("SELECT * FROM play_progress ORDER BY updatedAt DESC")
+    suspend fun getAllSorted(): List<PlayProgressEntity>
 
     @Upsert
     suspend fun upsert(record: PlayProgressEntity)
@@ -41,7 +43,7 @@ interface PlayProgressDao {
     suspend fun delete(folderId: String)
 }
 
-@Database(entities = [PlayProgressEntity::class], version = 1, exportSchema = false)
+@Database(entities = [PlayProgressEntity::class], version = 2, exportSchema = false)
 abstract class AppDatabase : RoomDatabase() {
     abstract fun playProgressDao(): PlayProgressDao
 
@@ -55,7 +57,7 @@ abstract class AppDatabase : RoomDatabase() {
                     context.applicationContext,
                     AppDatabase::class.java,
                     "kiftd.db"
-                ).build().also { instance = it }
+                ).fallbackToDestructiveMigration().build().also { instance = it }
             }
     }
 }

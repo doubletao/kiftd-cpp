@@ -48,3 +48,37 @@ data class FolderResponse(
     val files: List<FileItem> = emptyList(),
     val pagination: Pagination = Pagination()
 )
+
+@Serializable
+data class SyncRecord(
+    @SerialName("folder_id") val folderId: String,
+    @SerialName("file_id") val fileId: String,
+    val position: Double,
+    val duration: Double,
+    @SerialName("updated_at") val updatedAt: String
+)
+
+@Serializable
+data class SyncRequest(val records: List<SyncRecord>)
+
+@Serializable
+data class PlayHistoryItem(
+    @SerialName("folder_id") val folderId: String,
+    @SerialName("folder_name") val folderName: String = "",
+    @SerialName("file_id") val fileId: String,
+    @SerialName("file_name") val fileName: String = "",
+    val position: Double,
+    val duration: Double,
+    @SerialName("updated_at") val updatedAt: String
+)
+
+fun PlayHistoryItem.toEntity(dirty: Boolean = false) = PlayProgressEntity(
+    folderId = folderId,
+    fileId = fileId,
+    fileName = fileName,
+    folderName = folderName,
+    position = position,
+    duration = duration,
+    updatedAt = updatedAt,
+    dirty = dirty
+)

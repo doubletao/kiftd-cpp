@@ -1,5 +1,6 @@
 package com.kiftd.app.data
 
+import com.kiftd.app.util.Logger
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -10,11 +11,20 @@ class ProgressStore(private val db: AppDatabase) {
 
     suspend fun get(folderId: String): PlayProgressEntity? = dao.get(folderId)
 
-    suspend fun save(folderId: String, fileId: String, position: Double, duration: Double) {
+    suspend fun save(
+        folderId: String,
+        fileId: String,
+        position: Double,
+        duration: Double,
+        fileName: String = "",
+        folderName: String = ""
+    ) {
         dao.upsert(
             PlayProgressEntity(
                 folderId = folderId,
                 fileId = fileId,
+                fileName = fileName,
+                folderName = folderName,
                 position = position,
                 duration = duration,
                 updatedAt = nowUtc(),
@@ -23,15 +33,48 @@ class ProgressStore(private val db: AppDatabase) {
         )
     }
 
-    suspend fun getDirty(): List<PlayProgressEntity> = dao.getDirty()
+    suspend fun getAllSorted(): List<PlayProgressEntity> = dao.getAllSorted()
 
-    suspend fun getAll(): List<PlayProgressEntity> = dao.getAll()
+    /**
+     * Two-way sync with the server: push local dirty records (LWW on the server),
+     * then merge the full server list back. After a successful push every local
+     * record has been acknowledged, so dirty flags are cleared; afterwards the
+     * server value wins only when strictly newer.
+     */
+    suspend fun syncWithServer(api: ApiClient) {
+        val dirty = dao.getDirty()
+        Logger.i("Sync", "start push=${dirty.size} dirty records")
+        val records = dirty.map {
+            SyncRecord(
+                folderId = it.folderId,
+                fileId = it.fileId,
+                position = it.position,
+                duration = it.duration,
+                updatedAt = it.updatedAt
+            )
+        }
+        val remote = api.syncPlayHistory(records)
+        dao.clearDirty()
 
-    suspend fun applyRemote(records: List<PlayProgressEntity>) {
-        records.forEach { dao.upsert(it.copy(dirty = false)) }
+        var inserted = 0
+        var replaced = 0
+        for (r in remote) {
+            val local = dao.get(r.folderId)
+            when {
+                local == null -> {
+                    dao.upsert(r.toEntity(dirty = false))
+                    inserted++
+                }
+
+                local.updatedAt < r.updatedAt -> {
+                    dao.upsert(r.toEntity(dirty = false))
+                    replaced++
+                }
+                // local same-or-newer: keep it (any pending push was just confirmed)
+            }
+        }
+        Logger.i("Sync", "done remote=${remote.size} inserted=$inserted replaced=$replaced")
     }
-
-    suspend fun markSynced() = dao.clearDirty()
 
     companion object {
         // "YYYY-MM-DD HH:MM:SS" in UTC: lexicographic order matches the server's
