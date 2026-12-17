@@ -39,18 +39,27 @@ class DownloadService : Service() {
         watchJob = scope.launch {
             var idleSince = 0L
             while (true) {
-                val map = downloader.progress.value
-                val active = map.values.toList()
-                if (active.isEmpty() && !downloader.running.value) {
+                val active = downloader.progress.value.values.toList()
+                val running = downloader.running.value
+                if (active.isEmpty() && !running) {
                     if (idleSince == 0L) idleSince = SystemClock.elapsedRealtime()
                     else if (SystemClock.elapsedRealtime() - idleSince >= 1500) break
                 } else {
                     idleSince = 0L
-                    val current = active.last()
-                    val text = if (active.size > 1) "${current.name} (+${active.size - 1} more)"
-                    else current.name
                     val nm = getSystemService(NotificationManager::class.java)
-                    nm.notify(NOTIF_ID, buildNotification(text, percentOf(current)))
+                    val current = active.lastOrNull()
+                    nm.notify(
+                        NOTIF_ID,
+                        if (current == null) {
+                            // Worker running but first progress tick (400ms throttle) not yet in
+                            buildNotification("Preparing downloads…", -1)
+                        } else {
+                            val text = if (active.size > 1) {
+                                "${current.name} (+${active.size - 1} more)"
+                            } else current.name
+                            buildNotification(text, percentOf(current))
+                        }
+                    )
                 }
                 delay(500)
             }
