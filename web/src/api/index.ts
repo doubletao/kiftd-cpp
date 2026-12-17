@@ -50,6 +50,9 @@ export const createFolder = (name: string, parentId: string) =>
 export const mvFolder = (id: string, name: string, parentId: string) =>
   api.put(`/folders/${id}`, { name, parent_id: parentId })
 
+export const setFolderSkip = (folderId: string, skipIntro: number, skipOutro: number) =>
+  api.put(`/folders/${folderId}/skip`, { skip_intro: skipIntro, skip_outro: skipOutro })
+
 export const deleteFolder = (id: string) => api.delete(`/folders/${id}`)
 
 // Files

@@ -75,7 +75,7 @@
 import { ref, computed, watch, onMounted, onUnmounted, nextTick } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import Hls from 'hls.js'
-import { getFolder, getTranscodeConfig, getTranscodeStatus, submitTranscode, getPlayHistory, updatePlayHistory, deletePlayHistory, getTranscodeStreamUrl, getPreviewUrl, getLivePlaylistUrl } from '../api'
+import { getFolder, getTranscodeConfig, getTranscodeStatus, submitTranscode, getPlayHistory, updatePlayHistory, deletePlayHistory, getTranscodeStreamUrl, getPreviewUrl, getLivePlaylistUrl, setFolderSkip } from '../api'
 import TranscodeDialog from '../components/TranscodeDialog.vue'
 import { naturalCompare } from '../utils/naturalCompare'
 
@@ -110,7 +110,7 @@ const autoTranscodeNext = ref(false)
 const transcodeEnabled = ref(false)
 const playMode = ref<PlayMode>(null)
 
-// Skip controls (session only)
+// Skip controls (persisted per folder via /api/folders/<id>/skip)
 const skipIntroVal = ref(0)
 const skipOutroVal = ref(0)
 
@@ -186,6 +186,10 @@ async function loadFolder() {
     // Load folder files
     const res = await getFolder(folderId.value)
     const files: { id: string; name: string }[] = res.data.files
+
+    // Load per-folder skip intro/outro settings
+    skipIntroVal.value = Number(res.data.skip_intro) || 0
+    skipOutroVal.value = Number(res.data.skip_outro) || 0
 
     // Filter video files
     const vids: VideoFile[] = []
@@ -437,12 +441,34 @@ async function autoTranscodeNextEpisode(currentFileId: string) {
   } catch { /* ignore */ }
 }
 
+// Debounced persist so rapid +/- clicks only save the final value.
+// Params are captured at call time; unmount flushes any pending save.
+let skipSaveTimer: number | null = null
+let pendingSkip: { fid: string; intro: number; outro: number } | null = null
+function flushSkipSave() {
+  if (skipSaveTimer) {
+    clearTimeout(skipSaveTimer)
+    skipSaveTimer = null
+  }
+  if (pendingSkip) {
+    const p = pendingSkip
+    pendingSkip = null
+    setFolderSkip(p.fid, p.intro, p.outro).catch(() => {})
+  }
+}
+function saveSkipSettings() {
+  pendingSkip = { fid: folderId.value, intro: skipIntroVal.value, outro: skipOutroVal.value }
+  if (skipSaveTimer) clearTimeout(skipSaveTimer)
+  skipSaveTimer = window.setTimeout(flushSkipSave, 300)
+}
+
 function adjustSkip(type: 'intro' | 'outro', delta: number) {
   if (type === 'intro') {
     skipIntroVal.value = Math.max(0, skipIntroVal.value + delta)
   } else {
     skipOutroVal.value = Math.max(0, skipOutroVal.value + delta)
   }
+  saveSkipSettings()
 }
 
 function goBack() {
@@ -486,6 +512,8 @@ onMounted(() => {
 
 onUnmounted(() => {
   document.removeEventListener('keydown', onKeyDown)
+  // Persist any pending skip setting before leaving
+  flushSkipSave()
   // Save progress on leave
   if (videoRef.value && videoRef.value.duration > 0) {
     const raw = videoRef.value.currentTime
