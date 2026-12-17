@@ -9,7 +9,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -21,20 +21,30 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Logout
+import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DownloadForOffline
 import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.InsertDriveFile
+import androidx.compose.material.icons.filled.Movie
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PlaylistAddCheck
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Storage
+import androidx.compose.material.icons.filled.Task
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.BottomAppBar
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -59,7 +69,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
@@ -76,6 +88,7 @@ import com.kiftd.app.data.FolderItem
 import com.kiftd.app.data.OfflineFileEntity
 import com.kiftd.app.data.Pagination
 import com.kiftd.app.data.PlayProgressEntity
+import com.kiftd.app.data.TranscodePreset
 import com.kiftd.app.util.Logger
 import kotlinx.coroutines.launch
 
@@ -205,6 +218,8 @@ internal fun formatSize(bytes: Long): String = when {
 
 private val CACHED_GREEN = Color(0xFF2E7D32)
 
+private data class DeleteRequest(val isFolder: Boolean, val id: String, val name: String)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun BrowseScreen(api: ApiClient, onLogout: () -> Unit) {
@@ -216,6 +231,7 @@ fun BrowseScreen(api: ApiClient, onLogout: () -> Unit) {
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
     val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
     val app = remember(context) { context.applicationContext as KiftdApp }
     var playingFile by remember { mutableStateOf<FileItem?>(null) }
     var playingLocal by remember { mutableStateOf<String?>(null) }
@@ -225,8 +241,15 @@ fun BrowseScreen(api: ApiClient, onLogout: () -> Unit) {
     var playingFolderName by remember { mutableStateOf("") }
     var showHistory by remember { mutableStateOf(false) }
     var showOffline by remember { mutableStateOf(false) }
+    var showTasks by remember { mutableStateOf(false) }
+    var showShares by remember { mutableStateOf(false) }
     var selectMode by remember { mutableStateOf(false) }
     var selectedIds by remember { mutableStateOf(setOf<String>()) }
+    var topMenu by remember { mutableStateOf(false) }
+    var expandedMenuId by remember { mutableStateOf<String?>(null) }
+    var deleteRequest by remember { mutableStateOf<DeleteRequest?>(null) }
+    var transcodeFile by remember { mutableStateOf<FileItem?>(null) }
+    var transcodePresets by remember { mutableStateOf<Map<String, TranscodePreset>?>(null) }
 
     val progressMap by app.downloader.progress.collectAsState()
     val cachedIds by app.downloader.cachedIds.collectAsState()
@@ -235,23 +258,13 @@ fun BrowseScreen(api: ApiClient, onLogout: () -> Unit) {
         ActivityResultContracts.RequestPermission()
     ) { granted -> Logger.i("Browse", "POST_NOTIFICATIONS granted=$granted") }
 
-    fun downloadFiles(files: List<FileItem>) {
+    fun downloadFiles(files: List<FileItem>, target: Int) {
         if (files.isEmpty()) return
         val folderId = state.current.id
         val folderName = state.current.name
-        val videos = files.filter { fileExt(it.name) in VIDEO_EXTS }
-        val others = files.filterNot { fileExt(it.name) in VIDEO_EXTS }
-        Logger.i(
-            "Browse",
-            "download queued videos=${videos.size} others=${others.size} folder=$folderName"
-        )
+        Logger.i("Browse", "download queued n=${files.size} target=$target folder=$folderName")
         scope.launch {
-            if (videos.isNotEmpty()) {
-                app.downloader.enqueue(videos, folderId, folderName, OfflineFileEntity.TARGET_CACHE)
-            }
-            if (others.isNotEmpty()) {
-                app.downloader.enqueue(others, folderId, folderName, OfflineFileEntity.TARGET_SAVE)
-            }
+            app.downloader.enqueue(files, folderId, folderName, target)
             DownloadService.start(context)
             if (Build.VERSION.SDK_INT >= 33 &&
                 ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
@@ -261,7 +274,41 @@ fun BrowseScreen(api: ApiClient, onLogout: () -> Unit) {
             }
             selectMode = false
             selectedIds = emptySet()
-            snackbar.showSnackbar("Queued ${files.size} file(s) for download")
+            snackbar.showSnackbar("Queued ${files.size} file(s)")
+        }
+    }
+
+    fun shareFile(file: FileItem) {
+        scope.launch {
+            try {
+                val id = api.createShare(file.id)
+                val url = app.session.serverUrl.trimEnd('/') + "/s/" + id
+                clipboard.setText(AnnotatedString(url))
+                Logger.i("Browse", "share created file=${file.id} id=$id")
+                snackbar.showSnackbar("Share link copied")
+            } catch (e: Exception) {
+                Logger.e("Browse", "share failed", e)
+                snackbar.showSnackbar(e.message ?: "Share failed")
+            }
+        }
+    }
+
+    fun startTranscode(file: FileItem) {
+        transcodeFile = file
+        transcodePresets = null
+        scope.launch {
+            try {
+                val cfg = api.transcodeConfig()
+                if (!cfg.enabled || cfg.presets.isEmpty()) {
+                    transcodeFile = null
+                    snackbar.showSnackbar("Transcode is disabled on server")
+                } else {
+                    transcodePresets = cfg.presets
+                }
+            } catch (e: Exception) {
+                transcodeFile = null
+                snackbar.showSnackbar(e.message ?: "Transcode config failed")
+            }
         }
     }
 
@@ -275,12 +322,19 @@ fun BrowseScreen(api: ApiClient, onLogout: () -> Unit) {
         }
     }
 
-    BackHandler(enabled = playingFile == null && !showHistory && !showOffline) {
-        if (selectMode) {
-            selectMode = false
-            selectedIds = emptySet()
-        } else if (state.canGoBack) {
-            vm.goBack()
+    BackHandler(
+        enabled = playingFile == null && !showHistory && !showOffline && !showTasks && !showShares
+    ) {
+        when {
+            selectMode -> {
+                selectMode = false
+                selectedIds = emptySet()
+            }
+
+            expandedMenuId != null -> expandedMenuId = null
+            deleteRequest != null -> deleteRequest = null
+            transcodeFile != null -> transcodeFile = null
+            state.canGoBack -> vm.goBack()
         }
     }
 
@@ -319,27 +373,58 @@ fun BrowseScreen(api: ApiClient, onLogout: () -> Unit) {
                             Icon(Icons.Default.PlaylistAddCheck, contentDescription = "Select all")
                         }
                     } else {
-                        IconButton(onClick = { selectMode = true }) {
-                            Icon(Icons.Default.PlaylistAddCheck, contentDescription = "Select")
-                        }
                         IconButton(onClick = { showOffline = true }) {
                             Icon(Icons.Default.Storage, contentDescription = "Offline cache")
                         }
                         IconButton(onClick = { showHistory = true }) {
                             Icon(Icons.Default.History, contentDescription = "History")
                         }
-                        IconButton(onClick = {
-                            val result = Logger.exportToDownloads(context)
-                            scope.launch {
-                                snackbar.showSnackbar(
-                                    result.fold(
-                                        { "Log saved to Download/$it" },
-                                        { "Log export failed: ${it.message}" }
-                                    )
-                                )
-                            }
-                        }) {
-                            Icon(Icons.Default.FileDownload, contentDescription = "Export log")
+                        IconButton(onClick = { topMenu = true }) {
+                            Icon(Icons.Default.MoreVert, contentDescription = "More")
+                        }
+                        DropdownMenu(expanded = topMenu, onDismissRequest = { topMenu = false }) {
+                            DropdownMenuItem(
+                                text = { Text("Cache file") },
+                                leadingIcon = {
+                                    Icon(Icons.Default.PlaylistAddCheck, null)
+                                },
+                                onClick = {
+                                    topMenu = false
+                                    selectMode = true
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Save log") },
+                                leadingIcon = { Icon(Icons.Default.FileDownload, null) },
+                                onClick = {
+                                    topMenu = false
+                                    val result = Logger.exportToDownloads(context)
+                                    scope.launch {
+                                        snackbar.showSnackbar(
+                                            result.fold(
+                                                { "Log saved to Download/$it" },
+                                                { "Log export failed: ${it.message}" }
+                                            )
+                                        )
+                                    }
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Tasks") },
+                                leadingIcon = { Icon(Icons.Default.Task, null) },
+                                onClick = {
+                                    topMenu = false
+                                    showTasks = true
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("My shares") },
+                                leadingIcon = { Icon(Icons.Default.Share, null) },
+                                onClick = {
+                                    topMenu = false
+                                    showShares = true
+                                }
+                            )
                         }
                         IconButton(onClick = { vm.refresh() }) {
                             Icon(Icons.Default.Refresh, contentDescription = "Refresh")
@@ -360,9 +445,21 @@ fun BrowseScreen(api: ApiClient, onLogout: () -> Unit) {
                     )
                     Spacer(Modifier.weight(1f))
                     TextButton(
-                        onClick = { downloadFiles(state.files.filter { it.id in selectedIds }) },
+                        onClick = {
+                            val chosen = state.files.filter { it.id in selectedIds }
+                            val cacheable = chosen.filter {
+                                fileExt(it.name) in VIDEO_EXTS || fileExt(it.name) == "pdf"
+                            }
+                            val skipped = chosen.size - cacheable.size
+                            downloadFiles(cacheable, OfflineFileEntity.TARGET_CACHE)
+                            if (skipped > 0) {
+                                scope.launch {
+                                    snackbar.showSnackbar("$skipped file(s) not cacheable, skipped")
+                                }
+                            }
+                        },
                         enabled = selectedIds.isNotEmpty()
-                    ) { Text("Download") }
+                    ) { Text("Cache") }
                 }
             }
         }
@@ -386,6 +483,13 @@ fun BrowseScreen(api: ApiClient, onLogout: () -> Unit) {
             else -> {
                 LazyColumn(body.fillMaxSize()) {
                     items(state.folders, key = { "folder-${it.id}" }) { folder ->
+                        var zipStatus by remember { mutableStateOf<String?>(null) }
+                        LaunchedEffect(expandedMenuId, folder.id) {
+                            if (expandedMenuId == folder.id) {
+                                runCatching { api.zipStatus(folder.id) }
+                                    .onSuccess { zipStatus = it }
+                            }
+                        }
                         ListItem(
                             headlineContent = {
                                 Text(folder.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -393,16 +497,118 @@ fun BrowseScreen(api: ApiClient, onLogout: () -> Unit) {
                             leadingContent = {
                                 Icon(Icons.Default.Folder, null, tint = MaterialTheme.colorScheme.primary)
                             },
-                            trailingContent = { Icon(Icons.Default.ChevronRight, null) },
+                            trailingContent = {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    IconButton(onClick = {
+                                        expandedMenuId =
+                                            if (expandedMenuId == folder.id) null else folder.id
+                                    }) {
+                                        Icon(Icons.Default.MoreVert, "Folder menu")
+                                    }
+                                    Icon(Icons.Default.ChevronRight, null)
+                                }
+                            },
                             modifier = Modifier.clickable {
                                 if (selectMode) return@clickable
                                 vm.openFolder(folder)
                             }
                         )
                         HorizontalDivider()
+
+                        DropdownMenu(
+                            expanded = expandedMenuId == folder.id,
+                            onDismissRequest = { expandedMenuId = null }
+                        ) {
+                            when (zipStatus) {
+                                null -> DropdownMenuItem(
+                                    text = { Text("Loading…") },
+                                    enabled = false,
+                                    onClick = {}
+                                )
+
+                                "none" -> DropdownMenuItem(
+                                    text = { Text("Create zip") },
+                                    leadingIcon = { Icon(Icons.Default.Archive, null) },
+                                    onClick = {
+                                        expandedMenuId = null
+                                        scope.launch {
+                                            try {
+                                                api.createZip(folder.id)
+                                                zipStatus = "pending"
+                                                snackbar.showSnackbar("Zip task queued")
+                                            } catch (e: Exception) {
+                                                snackbar.showSnackbar(e.message ?: "Zip failed")
+                                            }
+                                        }
+                                    }
+                                )
+
+                                "done" -> {
+                                    DropdownMenuItem(
+                                        text = { Text("Download zip") },
+                                        leadingIcon = { Icon(Icons.Default.FileDownload, null) },
+                                        onClick = {
+                                            expandedMenuId = null
+                                            downloadFiles(
+                                                listOf(
+                                                    FileItem(
+                                                        id = "zip:${folder.id}",
+                                                        name = "${folder.name}.zip",
+                                                        size = 0
+                                                    )
+                                                ),
+                                                OfflineFileEntity.TARGET_SAVE
+                                            )
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Delete zip") },
+                                        leadingIcon = { Icon(Icons.Default.Delete, null) },
+                                        onClick = {
+                                            expandedMenuId = null
+                                            scope.launch {
+                                                try {
+                                                    api.deleteZip(folder.id)
+                                                    zipStatus = "none"
+                                                    snackbar.showSnackbar("Zip deleted")
+                                                } catch (e: Exception) {
+                                                    snackbar.showSnackbar(e.message ?: "Delete failed")
+                                                }
+                                            }
+                                        }
+                                    )
+                                }
+
+                                "pending", "zipping" -> DropdownMenuItem(
+                                    text = { Text("Zipping…") },
+                                    enabled = false,
+                                    onClick = {}
+                                )
+
+                                else -> DropdownMenuItem(
+                                    text = { Text("Zip: $zipStatus") },
+                                    leadingIcon = { Icon(Icons.Default.Archive, null) },
+                                    onClick = {
+                                        expandedMenuId = null
+                                        zipStatus = null // force a refresh on next open
+                                    }
+                                )
+                            }
+                            HorizontalDivider()
+                            DropdownMenuItem(
+                                text = { Text("Delete folder") },
+                                leadingIcon = { Icon(Icons.Default.Delete, null) },
+                                onClick = {
+                                    expandedMenuId = null
+                                    deleteRequest =
+                                        DeleteRequest(true, folder.id, folder.name)
+                                }
+                            )
+                        }
                     }
                     items(state.files, key = { "file-${it.id}" }) { file ->
                         val isVideo = fileExt(file.name) in VIDEO_EXTS
+                        val isPdf = fileExt(file.name) == "pdf"
                         val prog = progressMap[file.id]
                         val cached = file.id in cachedIds
                         ListItem(
@@ -433,26 +639,31 @@ fun BrowseScreen(api: ApiClient, onLogout: () -> Unit) {
                                 }
                             },
                             trailingContent = {
-                                when {
-                                    selectMode -> {}
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    when {
+                                        selectMode -> {}
 
-                                    prog != null -> Text(
-                                        if (prog.total > 0) "${(prog.received * 100 / prog.total).toInt()}%" else "…",
-                                        style = MaterialTheme.typography.labelMedium
-                                    )
-
-                                    cached && isVideo -> Icon(
-                                        Icons.Default.CheckCircle,
-                                        "Cached",
-                                        tint = CACHED_GREEN
-                                    )
-
-                                    else -> IconButton(onClick = { downloadFiles(listOf(file)) }) {
-                                        Icon(
-                                            if (isVideo) Icons.Default.DownloadForOffline
-                                            else Icons.Default.FileDownload,
-                                            "Download"
+                                        prog != null -> Text(
+                                            if (prog.total > 0) {
+                                                "${(prog.received * 100 / prog.total).toInt()}%"
+                                            } else "…",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            modifier = Modifier.padding(end = 8.dp)
                                         )
+
+                                        cached && isVideo -> Icon(
+                                            Icons.Default.CheckCircle,
+                                            "Cached",
+                                            tint = CACHED_GREEN
+                                        )
+                                    }
+                                    if (!selectMode) {
+                                        IconButton(onClick = {
+                                            expandedMenuId =
+                                                if (expandedMenuId == file.id) null else file.id
+                                        }) {
+                                            Icon(Icons.Default.MoreVert, "File menu")
+                                        }
                                     }
                                 }
                             },
@@ -469,16 +680,80 @@ fun BrowseScreen(api: ApiClient, onLogout: () -> Unit) {
                                             playingFile = file
                                         }
 
-                                        "pdf" -> scope.launch {
-                                            snackbar.showSnackbar("PDF viewer arrives in M5")
-                                        }
-
-                                        else -> downloadFiles(listOf(file))
+                                        else -> expandedMenuId = file.id
                                     }
                                 }
                             }
                         )
                         HorizontalDivider()
+
+                        DropdownMenu(
+                            expanded = expandedMenuId == file.id,
+                            onDismissRequest = { expandedMenuId = null }
+                        ) {
+                            if (isVideo) {
+                                DropdownMenuItem(
+                                    text = { Text("Play") },
+                                    leadingIcon = { Icon(Icons.Default.PlayArrow, null) },
+                                    onClick = {
+                                        expandedMenuId = null
+                                        scope.launch {
+                                            playingLocal = app.downloader.cachedPath(file.id)
+                                            playingFolderId = state.current.id
+                                            playingFolderName = state.current.name
+                                            playingFile = file
+                                        }
+                                    }
+                                )
+                            }
+                            DropdownMenuItem(
+                                text = { Text("Download") },
+                                leadingIcon = { Icon(Icons.Default.FileDownload, null) },
+                                onClick = {
+                                    expandedMenuId = null
+                                    downloadFiles(listOf(file), OfflineFileEntity.TARGET_SAVE)
+                                }
+                            )
+                            if (isVideo || isPdf) {
+                                DropdownMenuItem(
+                                    text = { Text("Cache") },
+                                    leadingIcon = {
+                                        Icon(Icons.Default.DownloadForOffline, null)
+                                    },
+                                    onClick = {
+                                        expandedMenuId = null
+                                        downloadFiles(listOf(file), OfflineFileEntity.TARGET_CACHE)
+                                    }
+                                )
+                            }
+                            if (isVideo) {
+                                DropdownMenuItem(
+                                    text = { Text("Transcode") },
+                                    leadingIcon = { Icon(Icons.Default.Movie, null) },
+                                    onClick = {
+                                        expandedMenuId = null
+                                        startTranscode(file)
+                                    }
+                                )
+                            }
+                            DropdownMenuItem(
+                                text = { Text("Share") },
+                                leadingIcon = { Icon(Icons.Default.Share, null) },
+                                onClick = {
+                                    expandedMenuId = null
+                                    shareFile(file)
+                                }
+                            )
+                            HorizontalDivider()
+                            DropdownMenuItem(
+                                text = { Text("Delete") },
+                                leadingIcon = { Icon(Icons.Default.Delete, null) },
+                                onClick = {
+                                    expandedMenuId = null
+                                    deleteRequest = DeleteRequest(false, file.id, file.name)
+                                }
+                            )
+                        }
                     }
                     val p = state.pagination
                     if (p != null && state.files.size < p.totalFiles) {
@@ -500,6 +775,74 @@ fun BrowseScreen(api: ApiClient, onLogout: () -> Unit) {
                 }
             }
         }
+    }
+
+    // Delete confirmation
+    deleteRequest?.let { req ->
+        AlertDialog(
+            onDismissRequest = { deleteRequest = null },
+            title = { Text(if (req.isFolder) "Delete folder?" else "Delete file?") },
+            text = { Text("\"${req.name}\" will be deleted permanently.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    scope.launch {
+                        try {
+                            Logger.i("Browse", "delete ${if (req.isFolder) "folder" else "file"} ${req.id}")
+                            if (req.isFolder) api.deleteFolder(req.id) else api.deleteFile(req.id)
+                            deleteRequest = null
+                            vm.load(1)
+                            snackbar.showSnackbar("Deleted")
+                        } catch (e: Exception) {
+                            deleteRequest = null
+                            snackbar.showSnackbar(e.message ?: "Delete failed")
+                        }
+                    }
+                }) { Text("Delete", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteRequest = null }) { Text("Cancel") }
+            }
+        )
+    }
+
+    // Transcode preset picker
+    transcodeFile?.let { tf ->
+        val presets = transcodePresets
+        AlertDialog(
+            onDismissRequest = { transcodeFile = null },
+            title = { Text("Transcode") },
+            text = {
+                Column {
+                    Text(tf.name, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Spacer(Modifier.height(8.dp))
+                    if (presets == null) {
+                        CircularProgressIndicator(Modifier.size(28.dp))
+                    } else {
+                        presets.forEach { (name, preset) ->
+                            TextButton(onClick = {
+                                scope.launch {
+                                    try {
+                                        Logger.i("Browse", "transcode ${tf.id} preset=$name")
+                                        api.submitTranscode(tf.id, name)
+                                        transcodeFile = null
+                                        snackbar.showSnackbar("Transcode queued (see Tasks)")
+                                    } catch (e: Exception) {
+                                        transcodeFile = null
+                                        snackbar.showSnackbar(e.message ?: "Transcode failed")
+                                    }
+                                }
+                            }) {
+                                Text("$name  ·  ${preset.resolution}p  ·  crf ${preset.crf}")
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { transcodeFile = null }) { Text("Cancel") }
+            }
+        )
     }
 
     playingFile?.let { file ->
@@ -556,6 +899,14 @@ fun BrowseScreen(api: ApiClient, onLogout: () -> Unit) {
                 playingFile = FileItem(id = item.fileId, name = item.name, size = item.size)
             }
         )
+    }
+
+    if (showTasks) {
+        TasksScreen(api = api, onBack = { showTasks = false })
+    }
+
+    if (showShares) {
+        SharesScreen(api = api, session = app.session, onBack = { showShares = false })
     }
     }
 }

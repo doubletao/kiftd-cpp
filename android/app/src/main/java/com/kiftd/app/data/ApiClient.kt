@@ -4,6 +4,7 @@ import java.io.IOException
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
 import okhttp3.Cookie
@@ -107,4 +108,78 @@ class ApiClient(private val session: SessionStore) {
         if (code != 200) throw ApiException(errorOf(text, code))
         return json.decodeFromString(ListSerializer(PlayHistoryItem.serializer()), text)
     }
+
+    suspend fun deleteFile(fileId: String) {
+        val (code, text) = call("DELETE", "/api/files/$fileId")
+        if (code != 200) throw ApiException(errorOf(text, code))
+    }
+
+    suspend fun deleteFolder(folderId: String) {
+        val (code, text) = call("DELETE", "/api/folders/$folderId")
+        if (code != 200) throw ApiException(errorOf(text, code))
+    }
+
+    suspend fun createShare(fileId: String): String {
+        val body = json.encodeToString(ShareRequest.serializer(), ShareRequest(fileId))
+        val (code, text) = call("POST", "/api/shares", body)
+        if (code != 201 && code != 200) throw ApiException(errorOf(text, code))
+        return json.decodeFromString(CreateShareResponse.serializer(), text).id
+    }
+
+    suspend fun myShares(): List<ShareItem> {
+        val (code, text) = call("GET", "/api/shares/mine")
+        if (code != 200) throw ApiException(errorOf(text, code))
+        return json.decodeFromString(ListSerializer(ShareItem.serializer()), text)
+    }
+
+    suspend fun deleteShare(shareId: String) {
+        val (code, text) = call("DELETE", "/api/shares/$shareId")
+        if (code != 200) throw ApiException(errorOf(text, code))
+    }
+
+    suspend fun transcodeConfig(): TranscodeConfig {
+        val (code, text) = call("GET", "/api/config/transcode")
+        if (code != 200) throw ApiException(errorOf(text, code))
+        return json.decodeFromString(TranscodeConfig.serializer(), text)
+    }
+
+    suspend fun submitTranscode(fileId: String, preset: String) {
+        val body = json.encodeToString(TranscodeRequest.serializer(), TranscodeRequest(preset))
+        val (code, text) = call("POST", "/api/files/$fileId/transcode", body)
+        if (code != 201 && code != 200) throw ApiException(errorOf(text, code))
+    }
+
+    suspend fun transcodeTasks(): List<TranscodeTask> {
+        val (code, text) = call("GET", "/api/transcode/tasks")
+        if (code != 200) throw ApiException(errorOf(text, code))
+        return json.decodeFromString(ListSerializer(TranscodeTask.serializer()), text)
+    }
+
+    suspend fun cancelTranscode(fileId: String) {
+        val (code, text) = call("DELETE", "/api/files/$fileId/transcode")
+        if (code != 200) throw ApiException(errorOf(text, code))
+    }
+
+    suspend fun zipStatus(folderId: String): String {
+        val (code, text) = call("GET", "/api/folders/$folderId/zip/status")
+        if (code != 200) throw ApiException(errorOf(text, code))
+        return json.decodeFromString(ZipStatusResponse.serializer(), text).status
+    }
+
+    suspend fun createZip(folderId: String) {
+        val (code, text) = call("POST", "/api/folders/$folderId/zip")
+        if (code != 201 && code != 200) throw ApiException(errorOf(text, code))
+    }
+
+    suspend fun deleteZip(folderId: String) {
+        val (code, text) = call("DELETE", "/api/folders/$folderId/zip")
+        if (code != 200) throw ApiException(errorOf(text, code))
+        json.decodeFromString(ZipDeleteResponse.serializer(), text)
+    }
 }
+
+@Serializable
+data class ShareRequest(val file_id: String)
+
+@Serializable
+data class TranscodeRequest(val preset: String, val audio_index: Int = 0, val subtitle_index: Int = -1)

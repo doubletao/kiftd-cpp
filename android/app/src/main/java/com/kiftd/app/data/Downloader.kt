@@ -140,7 +140,12 @@ class Downloader(
             offset = 0L
         }
 
-        val url = "${api.serverUrl()}/api/files/${task.fileId}/download"
+        // Zip archives download through the per-folder endpoint (id is "zip:<folderId>")
+        val url = if (task.fileId.startsWith("zip:")) {
+            "${api.serverUrl()}/api/folders/${task.fileId.removePrefix("zip:")}/zip/download"
+        } else {
+            "${api.serverUrl()}/api/files/${task.fileId}/download"
+        }
         val builder = Request.Builder().url(url)
         if (offset > 0) builder.header("Range", "bytes=$offset-")
         Logger.i(

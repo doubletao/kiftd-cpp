@@ -82,3 +82,50 @@ fun PlayHistoryItem.toEntity(dirty: Boolean = false) = PlayProgressEntity(
     updatedAt = updatedAt,
     dirty = dirty
 )
+
+@Serializable
+data class CreateShareResponse(
+    val id: String,
+    @SerialName("file_name") val fileName: String = ""
+)
+
+@Serializable
+data class ShareItem(
+    val id: String,
+    @SerialName("file_id") val fileId: String = "",
+    @SerialName("file_name") val fileName: String = "",
+    @SerialName("expire_at") val expireAt: String = "",
+    @SerialName("created_at") val createdAt: String = ""
+)
+
+@Serializable
+data class TranscodeTask(
+    val key: String = "",
+    val kind: String = "video",
+    @SerialName("file_id") val fileId: String = "",
+    @SerialName("folder_id") val folderId: String = "",
+    @SerialName("file_name") val fileName: String = "",
+    val status: String = "pending",
+    val preset: String = "",
+    val error: String? = null
+)
+
+@Serializable
+data class TranscodePreset(
+    val resolution: Int = 0,
+    val crf: Int = 0,
+    val preset: String = ""
+)
+
+@Serializable
+data class TranscodeConfig(
+    val enabled: Boolean = false,
+    val presets: Map<String, TranscodePreset> = emptyMap(),
+    val profile: String = ""
+)
+
+@Serializable
+data class ZipStatusResponse(val status: String = "none")
+
+@Serializable
+data class ZipDeleteResponse(val deleted: Boolean = false, val cancelled: Boolean = false)
