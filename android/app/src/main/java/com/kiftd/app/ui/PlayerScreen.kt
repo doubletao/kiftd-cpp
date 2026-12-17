@@ -1,19 +1,32 @@
 package com.kiftd.app.ui
 
 import android.app.Activity
+import android.content.Context
 import android.content.pm.ActivityInfo
+import android.media.AudioManager
+import android.provider.Settings
 import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.BrightnessHigh
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -28,7 +41,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -48,10 +64,14 @@ import com.kiftd.app.data.FileItem
 import com.kiftd.app.data.ProgressStore
 import com.kiftd.app.data.SessionStore
 import com.kiftd.app.util.Logger
+import kotlin.math.abs
+import kotlin.math.roundToInt
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+
+private enum class GestureMode { NONE, BRIGHTNESS, VOLUME, SEEK }
 
 @Composable
 fun PlayerScreen(
@@ -65,6 +85,114 @@ fun PlayerScreen(
 ) {
     val context = LocalContext.current
     var errorText by remember { mutableStateOf<String?>(null) }
+    var gestureMode by remember { mutableStateOf(GestureMode.NONE) }
+    var gestureText by remember { mutableStateOf<String?>(null) }
+    var seekPreviewMs by remember { mutableStateOf(-1L) }
+    var locked by remember { mutableStateOf(false) }
+
+    fun resetGesture() {
+        gestureMode = GestureMode.NONE
+        gestureText = null
+        seekPreviewMs = -1L
+    }
+
+    // Touch layer above PlayerView: stays transparent to taps (controller keeps
+    // working) because drag detection only consumes after touch-slop is exceeded.
+    // First dominant drag direction picks the mode: horizontal = seek preview,
+    // vertical on the left half = brightness, right half = volume.
+    val gestureModifier = if (!locked && errorText == null) {
+        Modifier.pointerInput(player) {
+            val audio = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            val window = (context as? Activity)?.window
+            var startX = 0f
+            var totalDx = 0f
+            var totalDy = 0f
+            var baseBrightness = 0.5f
+            var baseVolume = 0
+            var baseSeekMs = 0L
+
+            fun readBrightness(): Float {
+                val current = window?.attributes?.screenBrightness ?: -1f
+                return if (current >= 0f) current else Settings.System.getFloat(
+                    context.contentResolver, Settings.System.SCREEN_BRIGHTNESS, 128f
+                ) / 255f
+            }
+
+            detectDragGestures(
+                onDragStart = { offset ->
+                    startX = offset.x
+                    totalDx = 0f
+                    totalDy = 0f
+                    gestureMode = GestureMode.NONE
+                    seekPreviewMs = -1L
+                },
+                onDrag = { change, amount ->
+                    if (gestureMode == GestureMode.NONE) {
+                        if (abs(amount.x) > abs(amount.y)) {
+                            gestureMode = GestureMode.SEEK
+                            baseSeekMs = player.currentPosition
+                        } else {
+                            gestureMode =
+                                if (startX < size.width * 0.5f) GestureMode.BRIGHTNESS
+                                else GestureMode.VOLUME
+                            baseBrightness = readBrightness()
+                            baseVolume = audio.getStreamVolume(AudioManager.STREAM_MUSIC)
+                        }
+                    }
+                    totalDx += amount.x
+                    totalDy += amount.y
+                    change.consume()
+                    when (gestureMode) {
+                        GestureMode.BRIGHTNESS -> {
+                            // Upward drag brightens; applied live every frame
+                            val next = (baseBrightness - totalDy / size.height).coerceIn(0.01f, 1f)
+                            window?.let { w ->
+                                w.attributes = w.attributes.apply { screenBrightness = next }
+                            }
+                            gestureText = "Brightness ${(next * 100).toInt()}%"
+                        }
+
+                        GestureMode.VOLUME -> {
+                            val max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+                            val vol = (baseVolume - totalDy / size.height * max).roundToInt()
+                                .coerceIn(0, max)
+                            audio.setStreamVolume(AudioManager.STREAM_MUSIC, vol, 0)
+                            gestureText = "Volume $vol/$max"
+                        }
+
+                        GestureMode.SEEK -> {
+                            // Preview only while dragging; applied on release
+                            val dur = player.duration
+                            if (dur > 0) {
+                                val target = (baseSeekMs + totalDx / size.width * dur)
+                                    .coerceIn(0, dur)
+                                seekPreviewMs = target
+                                gestureText =
+                                    "${formatTime(target / 1000.0)} / ${formatTime(dur / 1000.0)}"
+                            }
+                        }
+
+                        GestureMode.NONE -> {}
+                    }
+                },
+                onDragEnd = {
+                    if (gestureMode == GestureMode.SEEK && seekPreviewMs >= 0) {
+                        Logger.i(
+                            "Player",
+                            "gesture seek ${player.currentPosition}ms -> ${seekPreviewMs}ms"
+                        )
+                        player.seekTo(seekPreviewMs)
+                    } else if (gestureMode != GestureMode.NONE) {
+                        Logger.i("Player", "gesture ${gestureMode} done")
+                    }
+                    resetGesture()
+                },
+                onDragCancel = { resetGesture() }
+            )
+        }
+    } else {
+        Modifier
+    }
 
     BackHandler { onClose() }
 
@@ -193,27 +321,115 @@ fun PlayerScreen(
                 playerView.setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
                 playerView.player = player
                 playerView
+            },
+            update = { playerView ->
+                // Locked: hide the controller so its buttons cannot be hit either
+                if (locked && playerView.useController) playerView.useController = false
+                if (!locked && !playerView.useController) {
+                    playerView.useController = true
+                    playerView.showController()
+                }
             }
         )
 
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(Color.Black.copy(alpha = 0.5f))
-                .padding(horizontal = 4.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            IconButton(onClick = onClose) {
-                Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", tint = Color.White)
+        // Gesture layer (no-op while locked)
+        Box(Modifier.fillMaxSize().then(gestureModifier))
+
+        // Live gesture feedback pill
+        gestureText?.let { text ->
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .padding(top = 72.dp),
+                Alignment.TopCenter
+            ) {
+                Row(
+                    Modifier
+                        .clip(RoundedCornerShape(24.dp))
+                        .background(Color.Black.copy(alpha = 0.72f))
+                        .padding(horizontal = 20.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        when (gestureMode) {
+                            GestureMode.BRIGHTNESS -> Icons.Default.BrightnessHigh
+                            GestureMode.VOLUME -> Icons.Default.VolumeUp
+                            else -> Icons.Default.Schedule
+                        },
+                        null,
+                        tint = Color.White,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Text(
+                        text,
+                        color = Color.White,
+                        style = MaterialTheme.typography.titleSmall
+                    )
+                }
             }
-            Text(
-                file.name,
-                color = Color.White,
-                style = MaterialTheme.typography.titleSmall,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(end = 16.dp)
-            )
+        }
+
+        // Top bar hides while locked so nothing but the unlock button is hittable
+        if (!locked) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(Color.Black.copy(alpha = 0.5f))
+                    .padding(horizontal = 4.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(onClick = onClose) {
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", tint = Color.White)
+                }
+                Text(
+                    file.name,
+                    color = Color.White,
+                    style = MaterialTheme.typography.titleSmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(end = 16.dp)
+                )
+                Spacer(Modifier.weight(1f))
+                IconButton(onClick = {
+                    locked = true
+                    resetGesture()
+                    Logger.i("Player", "locked")
+                }) {
+                    Icon(Icons.Default.Lock, "Lock", tint = Color.White)
+                }
+            }
+        }
+
+        // Touch shield while locked: consumes everything except the unlock button
+        if (locked && errorText == null) {
+            Box(Modifier.fillMaxSize()) {
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .pointerInput(Unit) { detectTapGestures { } }
+                )
+                IconButton(
+                    onClick = {
+                        locked = false
+                        Logger.i("Player", "unlocked")
+                    },
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(24.dp)
+                ) {
+                    Icon(
+                        Icons.Default.Lock,
+                        "Unlock",
+                        tint = Color.White,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(CircleShape)
+                            .background(Color.Black.copy(alpha = 0.55f))
+                            .padding(12.dp)
+                    )
+                }
+            }
         }
 
         if (errorText != null) {
