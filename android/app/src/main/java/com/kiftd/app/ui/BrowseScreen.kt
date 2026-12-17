@@ -41,12 +41,14 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.kiftd.app.KiftdApp
 import com.kiftd.app.data.ApiClient
 import com.kiftd.app.data.FileItem
 import com.kiftd.app.data.FolderBrief
@@ -123,6 +125,13 @@ internal class BrowseViewModel(private val api: ApiClient) : ViewModel() {
     fun refresh() = load(1)
 }
 
+private val VIDEO_EXTS = setOf(
+    "mp4", "mkv", "avi", "mov", "webm", "flv", "ts", "m4v",
+    "rmvb", "wmv", "mpg", "mpeg", "3gp", "rm", "f4v"
+)
+
+private fun fileExt(name: String): String = name.substringAfterLast('.', "").lowercase()
+
 private fun formatSize(bytes: Long): String = when {
     bytes >= 1L shl 30 -> "%.1f GB".format(bytes / (1L shl 30).toDouble())
     bytes >= 1L shl 20 -> "%.1f MB".format(bytes / (1L shl 20).toDouble())
@@ -140,9 +149,13 @@ fun BrowseScreen(api: ApiClient, onLogout: () -> Unit) {
     val state = vm.state
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
+    val context = LocalContext.current
+    val app = remember(context) { context.applicationContext as KiftdApp }
+    var playingFile by remember { mutableStateOf<FileItem?>(null) }
 
-    BackHandler(enabled = state.canGoBack) { vm.goBack() }
+    BackHandler(enabled = state.canGoBack && playingFile == null) { vm.goBack() }
 
+    Box(Modifier.fillMaxSize()) {
     Scaffold(
         snackbarHost = { SnackbarHost(snackbar) },
         topBar = {
@@ -205,7 +218,16 @@ fun BrowseScreen(api: ApiClient, onLogout: () -> Unit) {
                             supportingContent = { Text(formatSize(file.size)) },
                             leadingContent = { Icon(Icons.Default.InsertDriveFile, null) },
                             modifier = Modifier.clickable {
-                                scope.launch { snackbar.showSnackbar("Playback arrives in the next milestone") }
+                                when (val ext = fileExt(file.name)) {
+                                    in VIDEO_EXTS -> playingFile = file
+                                    "pdf" -> scope.launch {
+                                        snackbar.showSnackbar("PDF viewer arrives in M5")
+                                    }
+
+                                    else -> scope.launch {
+                                        snackbar.showSnackbar("Download arrives in M4")
+                                    }
+                                }
                             }
                         )
                         HorizontalDivider()
@@ -230,5 +252,16 @@ fun BrowseScreen(api: ApiClient, onLogout: () -> Unit) {
                 }
             }
         }
+    }
+
+    playingFile?.let { file ->
+        PlayerScreen(
+            file = file,
+            folderId = state.current.id,
+            session = app.session,
+            progressStore = app.progressStore,
+            onClose = { playingFile = null }
+        )
+    }
     }
 }
