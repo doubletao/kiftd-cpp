@@ -36,6 +36,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.datasource.DefaultHttpDataSource
@@ -115,8 +116,12 @@ fun PlayerScreen(
             }
     }
 
-    // Resume: same-file progress only, skip near-start and near-end positions
+    // Attach media, then resume: same-file progress only, skip near-start and near-end
     LaunchedEffect(player) {
+        val url = session.serverUrl + "/api/files/" + file.id + "/preview"
+        Logger.i("Player", "media url=$url")
+        player.setMediaItem(MediaItem.fromUri(url))
+
         val saved = progressStore.get(folderId)
         Logger.i(
             "Player",
@@ -153,7 +158,10 @@ fun PlayerScreen(
         onDispose {
             val position = player.currentPosition
             val duration = player.duration
-            Logger.i("Player", "dispose pos=${position}ms dur=${duration}ms, saving")
+            Logger.i(
+                "Player",
+                "dispose pos=${position}ms dur=${if (duration > 0) duration else "unset"}ms, saving"
+            )
             CoroutineScope(Dispatchers.IO).launch {
                 progressStore.save(
                     folderId, file.id,
