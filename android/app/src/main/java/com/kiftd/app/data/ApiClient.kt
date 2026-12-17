@@ -5,6 +5,7 @@ import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
 import okhttp3.Cookie
@@ -176,6 +177,24 @@ class ApiClient(private val session: SessionStore) {
         if (code != 200) throw ApiException(errorOf(text, code))
         json.decodeFromString(ZipDeleteResponse.serializer(), text)
     }
+
+    suspend fun moveFile(fileId: String, folderId: String) {
+        val body = json.encodeToString(MoveFileRequest.serializer(), MoveFileRequest(folderId))
+        val (code, text) = call("PUT", "/api/files/$fileId", body)
+        if (code != 200) throw ApiException(errorOf(text, code))
+    }
+
+    suspend fun moveFolder(folderId: String, parentId: String) {
+        val body = json.encodeToString(MoveFolderRequest.serializer(), MoveFolderRequest(parentId))
+        val (code, text) = call("PUT", "/api/folders/$folderId", body)
+        if (code != 200) throw ApiException(errorOf(text, code))
+    }
+
+    suspend fun transcodeStatus(fileId: String): String {
+        val (code, text) = call("GET", "/api/files/$fileId/transcode/status")
+        if (code != 200) throw ApiException(errorOf(text, code))
+        return json.decodeFromString(StatusResponse.serializer(), text).status
+    }
 }
 
 @Serializable
@@ -183,3 +202,12 @@ data class ShareRequest(val file_id: String)
 
 @Serializable
 data class TranscodeRequest(val preset: String, val audio_index: Int = 0, val subtitle_index: Int = -1)
+
+@Serializable
+data class MoveFileRequest(@SerialName("folder_id") val folderId: String)
+
+@Serializable
+data class MoveFolderRequest(@SerialName("parent_id") val parentId: String)
+
+@Serializable
+data class StatusResponse(val status: String = "none")

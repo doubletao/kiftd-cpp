@@ -27,6 +27,7 @@ import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DownloadForOffline
+import androidx.compose.material.icons.filled.DriveFileMove
 import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.History
@@ -90,6 +91,10 @@ import com.kiftd.app.data.Pagination
 import com.kiftd.app.data.PlayProgressEntity
 import com.kiftd.app.data.TranscodePreset
 import com.kiftd.app.util.Logger
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 internal data class BrowseUiState(
@@ -220,6 +225,8 @@ private val CACHED_GREEN = Color(0xFF2E7D32)
 
 private data class DeleteRequest(val isFolder: Boolean, val id: String, val name: String)
 
+private data class MoveTarget(val isFolder: Boolean, val id: String, val name: String, val parentId: String)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun BrowseScreen(api: ApiClient, onLogout: () -> Unit) {
@@ -248,8 +255,11 @@ fun BrowseScreen(api: ApiClient, onLogout: () -> Unit) {
     var topMenu by remember { mutableStateOf(false) }
     var expandedMenuId by remember { mutableStateOf<String?>(null) }
     var deleteRequest by remember { mutableStateOf<DeleteRequest?>(null) }
+    var moveRequest by remember { mutableStateOf<MoveTarget?>(null) }
+    var clearTranscodeRequest by remember { mutableStateOf<FileItem?>(null) }
     var transcodeFile by remember { mutableStateOf<FileItem?>(null) }
     var transcodePresets by remember { mutableStateOf<Map<String, TranscodePreset>?>(null) }
+    var transcodeStatuses by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
 
     val progressMap by app.downloader.progress.collectAsState()
     val cachedIds by app.downloader.cachedIds.collectAsState()
@@ -294,21 +304,66 @@ fun BrowseScreen(api: ApiClient, onLogout: () -> Unit) {
     }
 
     fun startTranscode(file: FileItem) {
-        transcodeFile = file
-        transcodePresets = null
         scope.launch {
-            try {
-                val cfg = api.transcodeConfig()
-                if (!cfg.enabled || cfg.presets.isEmpty()) {
-                    transcodeFile = null
-                    snackbar.showSnackbar("Transcode is disabled on server")
-                } else {
-                    transcodePresets = cfg.presets
+            val status = runCatching { api.transcodeStatus(file.id) }.getOrDefault("none")
+            when (status) {
+                "pending", "transcoding" -> snackbar.showSnackbar("Transcode already running")
+                "done" -> clearTranscodeRequest = file
+                else -> {
+                    transcodeFile = file
+                    transcodePresets = null
+                    try {
+                        val cfg = api.transcodeConfig()
+                        if (!cfg.enabled || cfg.presets.isEmpty()) {
+                            transcodeFile = null
+                            snackbar.showSnackbar("Transcode is disabled on server")
+                        } else {
+                            transcodePresets = cfg.presets
+                        }
+                    } catch (e: Exception) {
+                        transcodeFile = null
+                        snackbar.showSnackbar(e.message ?: "Transcode config failed")
+                    }
                 }
-            } catch (e: Exception) {
-                transcodeFile = null
-                snackbar.showSnackbar(e.message ?: "Transcode config failed")
             }
+        }
+    }
+
+    // Batch-fetch transcode status for video files when the listing changes.
+    suspend fun fetchTranscodeStatuses(ids: List<String>): Map<String, String> = coroutineScope {
+        ids.chunked(8).flatMap { batch ->
+            batch.map { id ->
+                async { id to runCatching { api.transcodeStatus(id) }.getOrNull() }
+            }.awaitAll()
+        }.mapNotNull { (id, s) -> s?.let { id to it } }.toMap()
+    }
+
+    LaunchedEffect(state.files) {
+        val videoIds = state.files
+            .filter { fileExt(it.name) in VIDEO_EXTS }
+            .map { it.id }
+        if (videoIds.isEmpty()) {
+            transcodeStatuses = emptyMap()
+            return@LaunchedEffect
+        }
+        transcodeStatuses = fetchTranscodeStatuses(videoIds).filterValues { it != "none" }
+    }
+
+    // Poll active tasks (also picks up newly submitted ones via state change).
+    val hasActiveTranscode =
+        transcodeStatuses.values.any { it == "pending" || it == "transcoding" }
+    LaunchedEffect(hasActiveTranscode) {
+        if (!hasActiveTranscode) return@LaunchedEffect
+        while (true) {
+            delay(3_000)
+            val active = transcodeStatuses
+                .filterValues { it == "pending" || it == "transcoding" }
+                .keys
+                .toSet()
+            if (active.isEmpty()) break
+            val updated = fetchTranscodeStatuses(active.toList())
+            transcodeStatuses = transcodeStatuses.filterKeys { it !in active } +
+                updated.filterValues { it != "none" }
         }
     }
 
@@ -333,6 +388,8 @@ fun BrowseScreen(api: ApiClient, onLogout: () -> Unit) {
 
             expandedMenuId != null -> expandedMenuId = null
             deleteRequest != null -> deleteRequest = null
+            moveRequest != null -> moveRequest = null
+            clearTranscodeRequest != null -> clearTranscodeRequest = null
             transcodeFile != null -> transcodeFile = null
             state.canGoBack -> vm.goBack()
         }
@@ -596,6 +653,19 @@ fun BrowseScreen(api: ApiClient, onLogout: () -> Unit) {
                             }
                             HorizontalDivider()
                             DropdownMenuItem(
+                                text = { Text("Move") },
+                                leadingIcon = { Icon(Icons.Default.DriveFileMove, null) },
+                                onClick = {
+                                    expandedMenuId = null
+                                    moveRequest = MoveTarget(
+                                        isFolder = true,
+                                        id = folder.id,
+                                        name = folder.name,
+                                        parentId = state.current.id
+                                    )
+                                }
+                            )
+                            DropdownMenuItem(
                                 text = { Text("Delete folder") },
                                 leadingIcon = { Icon(Icons.Default.Delete, null) },
                                 onClick = {
@@ -616,14 +686,21 @@ fun BrowseScreen(api: ApiClient, onLogout: () -> Unit) {
                                 Text(file.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             },
                             supportingContent = {
-                                when {
-                                    prog != null -> Text(
+                                val tc = transcodeStatuses[file.id]
+                                val base = when {
+                                    prog != null ->
                                         "Downloading ${formatSize(prog.received)}" +
                                             (if (prog.total > 0) " / ${formatSize(prog.total)}" else "")
-                                    )
 
-                                    else -> Text(formatSize(file.size))
+                                    else -> formatSize(file.size)
                                 }
+                                Text(
+                                    when (tc) {
+                                        "pending", "transcoding" -> "$base · transcoding…"
+                                        "done" -> "$base · transcoded"
+                                        else -> base
+                                    }
+                                )
                             },
                             leadingContent = {
                                 if (selectMode) {
@@ -727,8 +804,11 @@ fun BrowseScreen(api: ApiClient, onLogout: () -> Unit) {
                                 )
                             }
                             if (isVideo) {
+                                val tc = transcodeStatuses[file.id]
                                 DropdownMenuItem(
-                                    text = { Text("Transcode") },
+                                    text = {
+                                        Text(if (tc == "done") "Delete transcode" else "Transcode")
+                                    },
                                     leadingIcon = { Icon(Icons.Default.Movie, null) },
                                     onClick = {
                                         expandedMenuId = null
@@ -742,6 +822,19 @@ fun BrowseScreen(api: ApiClient, onLogout: () -> Unit) {
                                 onClick = {
                                     expandedMenuId = null
                                     shareFile(file)
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Move") },
+                                leadingIcon = { Icon(Icons.Default.DriveFileMove, null) },
+                                onClick = {
+                                    expandedMenuId = null
+                                    moveRequest = MoveTarget(
+                                        isFolder = false,
+                                        id = file.id,
+                                        name = file.name,
+                                        parentId = state.current.id
+                                    )
                                 }
                             )
                             HorizontalDivider()
@@ -777,9 +870,53 @@ fun BrowseScreen(api: ApiClient, onLogout: () -> Unit) {
         }
     }
 
-    // Delete confirmation
-    deleteRequest?.let { req ->
+    // Move destination picker
+    moveRequest?.let { req ->
+        MoveDialog(
+            isFolder = req.isFolder,
+            itemId = req.id,
+            itemName = req.name,
+            startParentId = req.parentId,
+            api = api,
+            onDismiss = { moveRequest = null },
+            onMoved = {
+                moveRequest = null
+                vm.load(1)
+                scope.launch { snackbar.showSnackbar("Moved \"${req.name}\"") }
+            }
+        )
+    }
+
+    // Delete transcode cache confirmation
+    clearTranscodeRequest?.let { f ->
         AlertDialog(
+            onDismissRequest = { clearTranscodeRequest = null },
+            title = { Text("Delete transcode cache?") },
+            text = { Text("The transcoded version of \"${f.name}\" will be removed.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    scope.launch {
+                        try {
+                            Logger.i("Browse", "clear transcode ${f.id}")
+                            api.cancelTranscode(f.id)
+                            transcodeStatuses = transcodeStatuses - f.id
+                            clearTranscodeRequest = null
+                            snackbar.showSnackbar("Transcode cache deleted")
+                        } catch (e: Exception) {
+                            clearTranscodeRequest = null
+                            snackbar.showSnackbar(e.message ?: "Delete failed")
+                        }
+                    }
+                }) { Text("Delete", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = {
+                TextButton(onClick = { clearTranscodeRequest = null }) { Text("Cancel") }
+            }
+        )
+    }
+
+    // Delete confirmation
+    deleteRequest?.let { req ->        AlertDialog(
             onDismissRequest = { deleteRequest = null },
             title = { Text(if (req.isFolder) "Delete folder?" else "Delete file?") },
             text = { Text("\"${req.name}\" will be deleted permanently.") },
@@ -824,6 +961,8 @@ fun BrowseScreen(api: ApiClient, onLogout: () -> Unit) {
                                     try {
                                         Logger.i("Browse", "transcode ${tf.id} preset=$name")
                                         api.submitTranscode(tf.id, name)
+                                        transcodeStatuses =
+                                            transcodeStatuses + (tf.id to "pending")
                                         transcodeFile = null
                                         snackbar.showSnackbar("Transcode queued (see Tasks)")
                                     } catch (e: Exception) {
