@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -43,7 +44,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
@@ -65,7 +65,6 @@ import com.kiftd.app.data.FileItem
 import com.kiftd.app.data.ProgressStore
 import com.kiftd.app.data.SessionStore
 import com.kiftd.app.util.Logger
-import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -94,6 +93,8 @@ fun PlayerScreen(
     var locked by remember { mutableStateOf(false) }
     // Follows the PlayerView controller so the custom top bar hides/shows with it
     var controllerVisible by remember { mutableStateOf(true) }
+    // Set by the AndroidView so gesture-layer taps can toggle the controller
+    var playerViewInstance by remember { mutableStateOf<PlayerView?>(null) }
 
     fun resetGesture() {
         gestureMode = GestureMode.NONE
@@ -158,20 +159,19 @@ fun PlayerScreen(
             }
     }
 
-    // Touch layer above PlayerView: stays transparent to taps (controller keeps
-    // working) because drag detection only consumes after touch-slop is exceeded.
-    // First dominant drag direction picks the mode: horizontal = seek preview,
-    // vertical on the left half = brightness, right half = volume.
-    val gestureModifier = if (!locked && errorText == null) {
+    // Gesture zones live in separate non-overlapping boxes so each touch hits
+    // exactly one detector (Compose allows only one top-level detector per
+    // pointerInput). Drag detectors consume nothing until touch-slop is
+    // exceeded, so taps in those zones still reach PlayerView's seek bar and
+    // buttons; the middle column handles tap (toggle controller) and
+    // double-tap (play/pause) itself.
+    val gesturesEnabled = !locked && errorText == null
+
+    val brightnessModifier = if (gesturesEnabled) {
         Modifier.pointerInput(player) {
-            val audio = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
             val window = (context as? Activity)?.window
-            var startX = 0f
-            var totalDx = 0f
             var totalDy = 0f
             var baseBrightness = 0.5f
-            var baseVolume = 0
-            var baseSeekMs = 0L
 
             fun readBrightness(): Float {
                 val current = window?.attributes?.screenBrightness ?: -1f
@@ -181,75 +181,119 @@ fun PlayerScreen(
             }
 
             detectDragGestures(
-                onDragStart = { offset ->
-                    startX = offset.x
-                    totalDx = 0f
+                onDragStart = {
                     totalDy = 0f
-                    gestureMode = GestureMode.NONE
-                    seekPreviewMs = -1L
+                    baseBrightness = readBrightness()
+                    gestureMode = GestureMode.BRIGHTNESS
                 },
                 onDrag = { change, amount ->
-                    if (gestureMode == GestureMode.NONE) {
-                        if (abs(amount.x) > abs(amount.y)) {
-                            gestureMode = GestureMode.SEEK
-                            baseSeekMs = player.currentPosition
-                        } else {
-                            gestureMode =
-                                if (startX < size.width * 0.5f) GestureMode.BRIGHTNESS
-                                else GestureMode.VOLUME
-                            baseBrightness = readBrightness()
-                            baseVolume = audio.getStreamVolume(AudioManager.STREAM_MUSIC)
-                        }
-                    }
-                    totalDx += amount.x
                     totalDy += amount.y
                     change.consume()
-                    when (gestureMode) {
-                        GestureMode.BRIGHTNESS -> {
-                            // Upward drag brightens; applied live every frame
-                            val next = (baseBrightness - totalDy / size.height).coerceIn(0.01f, 1f)
-                            window?.let { w ->
-                                w.attributes = w.attributes.apply { screenBrightness = next }
-                            }
-                            gestureText = "Brightness ${(next * 100).toInt()}%"
-                        }
+                    // Upward drag brightens; applied live every frame
+                    val next = (baseBrightness - totalDy / size.height).coerceIn(0.01f, 1f)
+                    window?.let { w ->
+                        w.attributes = w.attributes.apply { screenBrightness = next }
+                    }
+                    gestureText = "Brightness ${(next * 100).toInt()}%"
+                },
+                onDragEnd = {
+                    Logger.i("Player", "gesture brightness done")
+                    resetGesture()
+                },
+                onDragCancel = { resetGesture() }
+            )
+        }
+    } else {
+        Modifier
+    }
 
-                        GestureMode.VOLUME -> {
-                            val max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
-                            val vol = (baseVolume - totalDy / size.height * max).roundToInt()
-                                .coerceIn(0, max)
-                            audio.setStreamVolume(AudioManager.STREAM_MUSIC, vol, 0)
-                            gestureText = "Volume $vol/$max"
-                        }
+    val volumeModifier = if (gesturesEnabled) {
+        Modifier.pointerInput(player) {
+            val audio = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            var totalDy = 0f
+            var baseVolume = 0
 
-                        GestureMode.SEEK -> {
-                            // Preview only while dragging; applied on release
-                            val dur = player.duration
-                            if (dur > 0) {
-                                val target = (baseSeekMs + (totalDx / size.width * dur).toLong())
-                                    .coerceIn(0L, dur)
-                                seekPreviewMs = target
-                                gestureText =
-                                    "${formatTime(target / 1000.0)} / ${formatTime(dur / 1000.0)}"
-                            }
-                        }
+            detectDragGestures(
+                onDragStart = {
+                    totalDy = 0f
+                    baseVolume = audio.getStreamVolume(AudioManager.STREAM_MUSIC)
+                    gestureMode = GestureMode.VOLUME
+                },
+                onDrag = { change, amount ->
+                    totalDy += amount.y
+                    change.consume()
+                    val max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+                    val vol = (baseVolume - totalDy / size.height * max).roundToInt()
+                        .coerceIn(0, max)
+                    audio.setStreamVolume(AudioManager.STREAM_MUSIC, vol, 0)
+                    gestureText = "Volume $vol/$max"
+                },
+                onDragEnd = {
+                    Logger.i("Player", "gesture volume done")
+                    resetGesture()
+                },
+                onDragCancel = { resetGesture() }
+            )
+        }
+    } else {
+        Modifier
+    }
 
-                        GestureMode.NONE -> {}
+    val seekModifier = if (gesturesEnabled) {
+        Modifier.pointerInput(player) {
+            var totalDx = 0f
+            var baseSeekMs = 0L
+
+            detectDragGestures(
+                onDragStart = {
+                    totalDx = 0f
+                    seekPreviewMs = -1L
+                    baseSeekMs = player.currentPosition
+                    gestureMode = GestureMode.SEEK
+                },
+                onDrag = { change, amount ->
+                    totalDx += amount.x
+                    change.consume()
+                    // Preview only while dragging; applied on release
+                    val dur = player.duration
+                    if (dur > 0) {
+                        val target = (baseSeekMs + (totalDx / size.width * dur).toLong())
+                            .coerceIn(0L, dur)
+                        seekPreviewMs = target
+                        gestureText =
+                            "${formatTime(target / 1000.0)} / ${formatTime(dur / 1000.0)}"
                     }
                 },
                 onDragEnd = {
-                    if (gestureMode == GestureMode.SEEK && seekPreviewMs >= 0) {
+                    if (seekPreviewMs >= 0) {
                         Logger.i(
                             "Player",
                             "gesture seek ${player.currentPosition}ms -> ${seekPreviewMs}ms"
                         )
                         player.seekTo(seekPreviewMs)
-                    } else if (gestureMode != GestureMode.NONE) {
-                        Logger.i("Player", "gesture ${gestureMode} done")
                     }
                     resetGesture()
                 },
                 onDragCancel = { resetGesture() }
+            )
+        }
+    } else {
+        Modifier
+    }
+
+    val tapModifier = if (gesturesEnabled) {
+        Modifier.pointerInput(player) {
+            detectTapGestures(
+                onDoubleTap = {
+                    Logger.i("Player", "double tap -> play/pause playing=${player.isPlaying}")
+                    if (player.isPlaying) player.pause() else player.play()
+                },
+                onTap = {
+                    playerViewInstance?.let { pv ->
+                        Logger.i("Player", "tap -> toggle controller visible=$controllerVisible")
+                        if (controllerVisible) pv.hideController() else pv.showController()
+                    }
+                }
             )
         }
     } else {
@@ -359,6 +403,7 @@ fun PlayerScreen(
                 playerView
             },
             update = { playerView ->
+                playerViewInstance = playerView
                 // Locked: hide the controller so its buttons cannot be hit either
                 if (locked && playerView.useController) playerView.useController = false
                 if (!locked && !playerView.useController) {
@@ -368,8 +413,53 @@ fun PlayerScreen(
             }
         )
 
-        // Gesture layer (no-op while locked)
-        Box(Modifier.fillMaxSize().then(gestureModifier))
+        // Gesture zones (no-op while locked): drag lives in the side columns
+        // (brightness/volume) and the bottom strip (seek); the middle column
+        // only handles taps. Zones are disjoint so one touch hits one detector,
+        // and while the controller is visible its center button band is left
+        // uncovered so taps still reach PlayerView's buttons.
+        Box(
+            Modifier
+                .fillMaxWidth(0.2f)
+                .fillMaxHeight(0.8f)
+                .align(Alignment.TopStart)
+                .then(brightnessModifier)
+        )
+        Box(
+            Modifier
+                .fillMaxWidth(0.2f)
+                .fillMaxHeight(0.8f)
+                .align(Alignment.TopEnd)
+                .then(volumeModifier)
+        )
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .fillMaxHeight(0.2f)
+                .align(Alignment.BottomStart)
+                .then(seekModifier)
+        )
+        if (controllerVisible) {
+            Column(
+                Modifier
+                    .fillMaxWidth(0.6f)
+                    .fillMaxHeight(0.8f)
+                    .align(Alignment.TopCenter)
+            ) {
+                Box(Modifier.fillMaxWidth().weight(35f).then(tapModifier))
+                // Center band (play/pause & co.): no detector, taps pass through
+                Box(Modifier.fillMaxWidth().weight(30f))
+                Box(Modifier.fillMaxWidth().weight(15f).then(tapModifier))
+            }
+        } else {
+            Box(
+                Modifier
+                    .fillMaxWidth(0.6f)
+                    .fillMaxHeight(0.8f)
+                    .align(Alignment.TopCenter)
+                    .then(tapModifier)
+            )
+        }
 
         // Live gesture feedback pill
         gestureText?.let { text ->
