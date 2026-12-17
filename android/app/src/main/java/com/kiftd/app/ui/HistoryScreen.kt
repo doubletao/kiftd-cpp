@@ -30,6 +30,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import com.kiftd.app.data.PlayProgressEntity
 import com.kiftd.app.data.ProgressStore
 import com.kiftd.app.util.Logger
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
 
 internal fun formatTime(totalSeconds: Double): String {
     val s = totalSeconds.toLong().coerceAtLeast(0)
@@ -37,6 +41,19 @@ internal fun formatTime(totalSeconds: Double): String {
     val m = (s % 3600) / 60
     val sec = s % 60
     return if (h > 0) "%d:%02d:%02d".format(h, m, sec) else "%d:%02d".format(m, sec)
+}
+
+// updated_at is stored as UTC "YYYY-MM-DD HH:MM:SS"; render it in the device's local time
+internal fun formatUtcLocal(utc: String): String {
+    if (utc.length != 19) return utc
+    return try {
+        val src = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).apply {
+            timeZone = TimeZone.getTimeZone("UTC")
+        }
+        SimpleDateFormat("MM-dd HH:mm", Locale.US).format(src.parse(utc) ?: Date())
+    } catch (_: Exception) {
+        utc
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -89,7 +106,7 @@ fun HistoryScreen(
                                 listOfNotNull(
                                     item.folderName.takeIf { it.isNotEmpty() },
                                     "${formatTime(item.position)} / ${formatTime(item.duration)}",
-                                    item.updatedAt
+                                    formatUtcLocal(item.updatedAt)
                                 ).joinToString(" · "),
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis

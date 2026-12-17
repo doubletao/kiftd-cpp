@@ -52,7 +52,7 @@
                 <span class="page-progress">第 {{ rec.page }} 页<template v-if="rec.total_pages"> / 共 {{ rec.total_pages }} 页</template></span>
               </template>
             </td>
-            <td class="time">{{ rec.updated_at }}</td>
+            <td class="time">{{ formatLocal(rec.updated_at) }}</td>
             <td class="actions-cell">
               <button class="btn-sm btn-play" @click="resume(rec)">Resume</button>
               <button class="btn-sm btn-danger" @click="remove(rec)">Delete</button>
@@ -131,6 +131,15 @@ function formatTime(seconds: number): string {
   const s = Math.floor(seconds % 60)
   if (h > 0) return `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`
   return `${m}:${String(s).padStart(2, '0')}`
+}
+
+// updated_at is stored as UTC "YYYY-MM-DD HH:MM:SS"; render it in the viewer's local time
+function formatLocal(utc: string): string {
+  if (!utc) return ''
+  const d = new Date(utc.replace(' ', 'T') + 'Z')
+  if (isNaN(d.getTime())) return utc
+  const p = (n: number) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`
 }
 
 function resume(rec: HistoryRecord) {

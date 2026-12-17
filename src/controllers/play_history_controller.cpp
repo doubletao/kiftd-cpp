@@ -102,8 +102,8 @@ void register_play_history_routes(crow::SimpleApp& app, Database& db, const Conf
     // Body: { "records": [{folder_id, file_id, position, duration, updated_at}, ...] }
     // Each record is applied with LWW semantics (incoming updated_at must be newer to win);
     // the response is the full server-side list so the client can pull in one round trip.
-    // updated_at must be UTC "YYYY-MM-DD HH:MM:SS" so it compares correctly with
-    // datetime('now') values stored by the web client on UTC servers.
+    // All timestamps across server (datetime('now')) and clients must be UTC
+    // "YYYY-MM-DD HH:MM:SS" so lexicographic comparison is timezone-consistent.
     CROW_ROUTE(app, "/api/play-history/sync")
         .methods("POST"_method)
     ([&db, &secret_key](const crow::request& req) {

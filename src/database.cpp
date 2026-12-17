@@ -701,7 +701,7 @@ bool Database::init_play_history_schema() {
             file_id    TEXT NOT NULL,
             position   REAL NOT NULL DEFAULT 0,
             duration   REAL NOT NULL DEFAULT 0,
-            updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+            updated_at TEXT NOT NULL DEFAULT (datetime('now')),
             preset     TEXT NOT NULL DEFAULT '',
             audio_index       INTEGER NOT NULL DEFAULT 0,
             subtitle_index    INTEGER NOT NULL DEFAULT -1,
@@ -716,7 +716,7 @@ bool Database::upsert_play_history(const std::string& folder_id, const std::stri
     std::lock_guard<std::recursive_mutex> lock(mutex_);
     auto stmt = prepare(
         "INSERT INTO play_history (folder_id, file_id, position, duration, updated_at, preset, audio_index, subtitle_index, external_subtitle_path) "
-        "VALUES (?, ?, ?, ?, datetime('now','localtime'), ?, ?, ?, ?) "
+        "VALUES (?, ?, ?, ?, datetime('now'), ?, ?, ?, ?) "
         "ON CONFLICT(folder_id) DO UPDATE SET file_id = excluded.file_id, "
         "position = excluded.position, duration = excluded.duration, updated_at = excluded.updated_at, "
         "preset = CASE WHEN excluded.preset != '' THEN excluded.preset ELSE play_history.preset END, "
@@ -847,7 +847,7 @@ bool Database::init_read_history_schema() {
             file_id     TEXT NOT NULL,
             page        INTEGER NOT NULL DEFAULT 1,
             total_pages INTEGER NOT NULL DEFAULT 0,
-            updated_at  TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+            updated_at  TEXT NOT NULL DEFAULT (datetime('now')),
             PRIMARY KEY (folder_id)
         );
     )");
@@ -857,7 +857,7 @@ bool Database::upsert_read_history(const std::string& folder_id, const std::stri
     std::lock_guard<std::recursive_mutex> lock(mutex_);
     auto stmt = prepare(
         "INSERT INTO read_history (folder_id, file_id, page, total_pages, updated_at) "
-        "VALUES (?, ?, ?, ?, datetime('now','localtime')) "
+        "VALUES (?, ?, ?, ?, datetime('now')) "
         "ON CONFLICT(folder_id) DO UPDATE SET file_id = excluded.file_id, "
         "page = excluded.page, total_pages = excluded.total_pages, updated_at = excluded.updated_at");
     if (!stmt) return false;
