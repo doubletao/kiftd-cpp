@@ -96,6 +96,63 @@ fun PlayerScreen(
         seekPreviewMs = -1L
     }
 
+    BackHandler { onClose() }
+
+    // Landscape, immersive, screen stays awake while watching
+    DisposableEffect(Unit) {
+        val activity = context as? Activity
+        val window = activity?.window
+        val prevOrientation = activity?.requestedOrientation
+        activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        val insetsController = window?.let { WindowCompat.getInsetsController(it, it.decorView) }
+        insetsController?.hide(WindowInsetsCompat.Type.systemBars())
+        insetsController?.systemBarsBehavior =
+            WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        onDispose {
+            activity?.requestedOrientation =
+                prevOrientation ?: ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            insetsController?.show(WindowInsetsCompat.Type.systemBars())
+        }
+    }
+
+    // Local cache plays from disk (no cookie needed); network playback needs the
+    // session cookie attached manually because OkHttp's jar does not cover ExoPlayer.
+    val player = remember {
+        Logger.i("Player", "create file=${file.name} id=${file.id} local=${localPath != null}")
+        val mediaFactory = if (localPath != null) {
+            DefaultDataSource.Factory(context)
+        } else {
+            val cookie = session.cookie
+            DefaultHttpDataSource.Factory()
+                .setConnectTimeoutMs(15_000)
+                .setReadTimeoutMs(30_000)
+                .setDefaultRequestProperties(
+                    if (cookie.isNotEmpty()) mapOf("Cookie" to "kiftd_user=$cookie") else emptyMap()
+                )
+        }
+        ExoPlayer.Builder(context)
+            .setMediaSourceFactory(DefaultMediaSourceFactory(mediaFactory))
+            .build()
+            .also { exo ->
+                exo.addListener(object : Player.Listener {
+                    override fun onPlayerError(error: PlaybackException) {
+                        Logger.e("Player", "onPlayerError ${error.errorCodeName}: ${error.message}", error)
+                        errorText = error.errorCodeName
+                    }
+
+                    override fun onPlaybackStateChanged(playbackState: Int) {
+                        when (playbackState) {
+                            Player.STATE_READY -> Logger.i("Player", "STATE_READY duration=${exo.duration}ms")
+                            Player.STATE_ENDED -> Logger.i("Player", "STATE_ENDED")
+                            Player.STATE_BUFFERING -> Logger.d("Player", "STATE_BUFFERING")
+                        }
+                    }
+                })
+            }
+    }
+
     // Touch layer above PlayerView: stays transparent to taps (controller keeps
     // working) because drag detection only consumes after touch-slop is exceeded.
     // First dominant drag direction picks the mode: horizontal = seek preview,
@@ -164,8 +221,8 @@ fun PlayerScreen(
                             // Preview only while dragging; applied on release
                             val dur = player.duration
                             if (dur > 0) {
-                                val target = (baseSeekMs + totalDx / size.width * dur)
-                                    .coerceIn(0, dur)
+                                val target = (baseSeekMs + (totalDx / size.width * dur).toLong())
+                                    .coerceIn(0L, dur)
                                 seekPreviewMs = target
                                 gestureText =
                                     "${formatTime(target / 1000.0)} / ${formatTime(dur / 1000.0)}"
@@ -192,63 +249,6 @@ fun PlayerScreen(
         }
     } else {
         Modifier
-    }
-
-    BackHandler { onClose() }
-
-    // Landscape, immersive, screen stays awake while watching
-    DisposableEffect(Unit) {
-        val activity = context as? Activity
-        val window = activity?.window
-        val prevOrientation = activity?.requestedOrientation
-        activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-        window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        val insetsController = window?.let { WindowCompat.getInsetsController(it, it.decorView) }
-        insetsController?.hide(WindowInsetsCompat.Type.systemBars())
-        insetsController?.systemBarsBehavior =
-            WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-        onDispose {
-            activity?.requestedOrientation =
-                prevOrientation ?: ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-            window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-            insetsController?.show(WindowInsetsCompat.Type.systemBars())
-        }
-    }
-
-    // Local cache plays from disk (no cookie needed); network playback needs the
-    // session cookie attached manually because OkHttp's jar does not cover ExoPlayer.
-    val player = remember {
-        Logger.i("Player", "create file=${file.name} id=${file.id} local=${localPath != null}")
-        val mediaFactory = if (localPath != null) {
-            DefaultDataSource.Factory(context)
-        } else {
-            val cookie = session.cookie
-            DefaultHttpDataSource.Factory()
-                .setConnectTimeoutMs(15_000)
-                .setReadTimeoutMs(30_000)
-                .setDefaultRequestProperties(
-                    if (cookie.isNotEmpty()) mapOf("Cookie" to "kiftd_user=$cookie") else emptyMap()
-                )
-        }
-        ExoPlayer.Builder(context)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(mediaFactory))
-            .build()
-            .also { exo ->
-                exo.addListener(object : Player.Listener {
-                    override fun onPlayerError(error: PlaybackException) {
-                        Logger.e("Player", "onPlayerError ${error.errorCodeName}: ${error.message}", error)
-                        errorText = error.errorCodeName
-                    }
-
-                    override fun onPlaybackStateChanged(playbackState: Int) {
-                        when (playbackState) {
-                            Player.STATE_READY -> Logger.i("Player", "STATE_READY duration=${exo.duration}ms")
-                            Player.STATE_ENDED -> Logger.i("Player", "STATE_ENDED")
-                            Player.STATE_BUFFERING -> Logger.d("Player", "STATE_BUFFERING")
-                        }
-                    }
-                })
-            }
     }
 
     LaunchedEffect(player) {
