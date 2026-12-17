@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.pm.ActivityInfo
 import android.media.AudioManager
 import android.provider.Settings
+import android.view.View
 import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
@@ -81,6 +82,8 @@ fun PlayerScreen(
     session: SessionStore,
     progressStore: ProgressStore,
     localPath: String? = null,
+    skipIntroSec: Double = 0.0,
+    skipOutroSec: Double = 0.0,
     onClose: () -> Unit
 ) {
     val context = LocalContext.current
@@ -89,6 +92,8 @@ fun PlayerScreen(
     var gestureText by remember { mutableStateOf<String?>(null) }
     var seekPreviewMs by remember { mutableStateOf(-1L) }
     var locked by remember { mutableStateOf(false) }
+    // Follows the PlayerView controller so the custom top bar hides/shows with it
+    var controllerVisible by remember { mutableStateOf(true) }
 
     fun resetGesture() {
         gestureMode = GestureMode.NONE
@@ -290,6 +295,32 @@ fun PlayerScreen(
         }
     }
 
+    // Folder skip intro/outro: jump past the intro once near the start; when the
+    // remaining time reaches the outro threshold, end playback (web parity).
+    LaunchedEffect(player) {
+        if (skipIntroSec <= 0 && skipOutroSec <= 0) return@LaunchedEffect
+        var introSkipped = false
+        while (true) {
+            delay(500)
+            val dur = player.duration
+            val pos = player.currentPosition
+            if (!introSkipped) {
+                introSkipped = true
+                val introMs = (skipIntroSec * 1000).toLong()
+                if (skipIntroSec > 0 && pos < introMs && (dur <= 0 || introMs < dur)) {
+                    Logger.i("Player", "skip intro -> ${skipIntroSec}s")
+                    player.seekTo(introMs)
+                }
+            }
+            if (skipOutroSec > 0 && dur > 0 && pos < dur &&
+                (dur - pos) <= (skipOutroSec * 1000).toLong()
+            ) {
+                Logger.i("Player", "skip outro -> end (pos=$pos dur=$dur)")
+                player.seekTo(dur)
+            }
+        }
+    }
+
     // Final save + release when leaving the screen
     DisposableEffect(player) {
         onDispose {
@@ -319,6 +350,11 @@ fun PlayerScreen(
                 val playerView = PlayerView(viewContext)
                 playerView.useController = true
                 playerView.setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
+                playerView.setControllerVisibilityListener(
+                    PlayerView.ControllerVisibilityListener { visibility ->
+                        controllerVisible = visibility == View.VISIBLE
+                    }
+                )
                 playerView.player = player
                 playerView
             },
@@ -370,8 +406,9 @@ fun PlayerScreen(
             }
         }
 
-        // Top bar hides while locked so nothing but the unlock button is hittable
-        if (!locked) {
+        // Top bar follows the controller's visibility; hides while locked so
+        // nothing but the unlock button is hittable
+        if (!locked && controllerVisible) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()

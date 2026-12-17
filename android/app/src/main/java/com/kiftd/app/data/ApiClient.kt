@@ -195,6 +195,15 @@ class ApiClient(private val session: SessionStore) {
         if (code != 200) throw ApiException(errorOf(text, code))
         return json.decodeFromString(StatusResponse.serializer(), text).status
     }
+
+    suspend fun setFolderSkip(folderId: String, skipIntro: Double, skipOutro: Double) {
+        val body = json.encodeToString(
+            FolderSkipRequest.serializer(),
+            FolderSkipRequest(skipIntro, skipOutro)
+        )
+        val (code, text) = call("PUT", "/api/folders/$folderId/skip", body)
+        if (code != 200) throw ApiException(errorOf(text, code))
+    }
 }
 
 @Serializable
@@ -211,3 +220,9 @@ data class MoveFolderRequest(@SerialName("parent_id") val parentId: String)
 
 @Serializable
 data class StatusResponse(val status: String = "none")
+
+@Serializable
+data class FolderSkipRequest(
+    @SerialName("skip_intro") val skipIntro: Double,
+    @SerialName("skip_outro") val skipOutro: Double
+)

@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Logout
@@ -38,6 +39,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PlaylistAddCheck
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.Task
 import androidx.compose.material3.AlertDialog
@@ -53,6 +55,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -73,6 +76,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
@@ -104,7 +108,9 @@ internal data class BrowseUiState(
     val stack: List<FolderBrief> = listOf(FolderBrief("root", "ROOT")),
     val folders: List<FolderItem> = emptyList(),
     val files: List<FileItem> = emptyList(),
-    val pagination: Pagination? = null
+    val pagination: Pagination? = null,
+    val skipIntro: Double = 0.0,
+    val skipOutro: Double = 0.0
 ) {
     val current: FolderBrief get() = stack.last()
     val canGoBack: Boolean get() = stack.size > 1
@@ -138,7 +144,9 @@ internal class BrowseViewModel(private val api: ApiClient) : ViewModel() {
                         loading = false,
                         folders = resp.folders,
                         files = resp.files,
-                        pagination = resp.pagination
+                        pagination = resp.pagination,
+                        skipIntro = resp.skipIntro,
+                        skipOutro = resp.skipOutro
                     )
                 } else {
                     state.copy(
@@ -205,6 +213,10 @@ internal class BrowseViewModel(private val api: ApiClient) : ViewModel() {
     }
 
     fun refresh() = load(1)
+
+    fun setSkip(intro: Double, outro: Double) {
+        state = state.copy(skipIntro = intro, skipOutro = outro)
+    }
 }
 
 private val VIDEO_EXTS = setOf(
@@ -246,10 +258,13 @@ fun BrowseScreen(api: ApiClient, onLogout: () -> Unit) {
     // record's own folder even when jumping straight from history (no navigation).
     var playingFolderId by remember { mutableStateOf("") }
     var playingFolderName by remember { mutableStateOf("") }
+    var playingSkipIntro by remember { mutableStateOf(0.0) }
+    var playingSkipOutro by remember { mutableStateOf(0.0) }
     var showHistory by remember { mutableStateOf(false) }
     var showOffline by remember { mutableStateOf(false) }
     var showTasks by remember { mutableStateOf(false) }
     var showShares by remember { mutableStateOf(false) }
+    var showSkipDialog by remember { mutableStateOf(false) }
     var selectMode by remember { mutableStateOf(false) }
     var selectedIds by remember { mutableStateOf(setOf<String>()) }
     var topMenu by remember { mutableStateOf(false) }
@@ -372,6 +387,8 @@ fun BrowseScreen(api: ApiClient, onLogout: () -> Unit) {
         state.files.find { it.id == id }?.let {
             playingFolderId = state.current.id
             playingFolderName = state.current.name
+            playingSkipIntro = state.skipIntro
+            playingSkipOutro = state.skipOutro
             playingFile = it
             vm.pendingPlayFileId = null
         }
@@ -464,6 +481,14 @@ fun BrowseScreen(api: ApiClient, onLogout: () -> Unit) {
                                             )
                                         )
                                     }
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Jump in/out") },
+                                leadingIcon = { Icon(Icons.Default.SkipNext, null) },
+                                onClick = {
+                                    topMenu = false
+                                    showSkipDialog = true
                                 }
                             )
                             DropdownMenuItem(
@@ -754,6 +779,8 @@ fun BrowseScreen(api: ApiClient, onLogout: () -> Unit) {
                                             playingLocal = app.downloader.cachedPath(file.id)
                                             playingFolderId = state.current.id
                                             playingFolderName = state.current.name
+                                            playingSkipIntro = state.skipIntro
+                                            playingSkipOutro = state.skipOutro
                                             playingFile = file
                                         }
 
@@ -778,6 +805,8 @@ fun BrowseScreen(api: ApiClient, onLogout: () -> Unit) {
                                             playingLocal = app.downloader.cachedPath(file.id)
                                             playingFolderId = state.current.id
                                             playingFolderName = state.current.name
+                                            playingSkipIntro = state.skipIntro
+                                            playingSkipOutro = state.skipOutro
                                             playingFile = file
                                         }
                                     }
@@ -868,6 +897,68 @@ fun BrowseScreen(api: ApiClient, onLogout: () -> Unit) {
                 }
             }
         }
+    }
+
+    // Jump in/out settings (per-folder skip intro/outro seconds)
+    if (showSkipDialog) {
+        fun fmt(v: Double) = if (v % 1.0 == 0.0) v.toLong().toString() else v.toString()
+        var introText by remember { mutableStateOf(fmt(state.skipIntro)) }
+        var outroText by remember { mutableStateOf(fmt(state.skipOutro)) }
+        AlertDialog(
+            onDismissRequest = { showSkipDialog = false },
+            title = { Text("Jump in/out") },
+            text = {
+                Column(Modifier.fillMaxWidth()) {
+                    Text(
+                        "Videos in this folder skip the intro/outro automatically.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.outline
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    OutlinedTextField(
+                        value = introText,
+                        onValueChange = { introText = it },
+                        label = { Text("Skip intro (seconds)") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = outroText,
+                        onValueChange = { outroText = it },
+                        label = { Text("Skip outro (seconds)") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val intro = introText.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
+                    val outro = outroText.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
+                    scope.launch {
+                        try {
+                            Logger.i(
+                                "Browse",
+                                "save skip folder=${state.current.id} intro=$intro outro=$outro"
+                            )
+                            api.setFolderSkip(state.current.id, intro, outro)
+                            vm.setSkip(intro, outro)
+                            showSkipDialog = false
+                            snackbar.showSnackbar("Jump settings saved")
+                        } catch (e: Exception) {
+                            Logger.e("Browse", "save skip failed", e)
+                            snackbar.showSnackbar(e.message ?: "Save failed")
+                        }
+                    }
+                }) { Text("Save") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showSkipDialog = false }) { Text("Cancel") }
+            }
+        )
     }
 
     // Move destination picker
@@ -992,6 +1083,8 @@ fun BrowseScreen(api: ApiClient, onLogout: () -> Unit) {
             session = app.session,
             progressStore = app.progressStore,
             localPath = playingLocal,
+            skipIntroSec = playingSkipIntro,
+            skipOutroSec = playingSkipOutro,
             onClose = {
                 playingFile = null
                 playingLocal = null
@@ -1013,6 +1106,9 @@ fun BrowseScreen(api: ApiClient, onLogout: () -> Unit) {
                         playingLocal = local
                         playingFolderId = item.folderId
                         playingFolderName = item.folderName
+                        // Offline playback cannot fetch the folder's skip settings
+                        playingSkipIntro = 0.0
+                        playingSkipOutro = 0.0
                         playingFile = FileItem(id = item.fileId, name = item.fileName, size = 0)
                     } else {
                         vm.openHistory(item) { msg ->
@@ -1035,6 +1131,8 @@ fun BrowseScreen(api: ApiClient, onLogout: () -> Unit) {
                 playingLocal = item.path
                 playingFolderId = item.folderId
                 playingFolderName = item.folderName
+                playingSkipIntro = 0.0
+                playingSkipOutro = 0.0
                 playingFile = FileItem(id = item.fileId, name = item.name, size = item.size)
             }
         )

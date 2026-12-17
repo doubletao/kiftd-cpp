@@ -135,6 +135,12 @@ public:
     bool delete_all_read_history_in_folder(const std::string& folder_id);
     bool delete_read_history_by_file(const std::string& file_id);
 
+    // Folder settings (per-folder playback options: skip intro/outro seconds)
+    bool init_folder_settings_schema();
+    bool set_folder_skip(const std::string& folder_id, double skip_intro, double skip_outro);
+    bool get_folder_skip(const std::string& folder_id, double& skip_intro, double& skip_outro);
+    bool delete_folder_settings(const std::string& folder_id);
+
 private:
     sqlite3* db_ = nullptr;
     mutable std::recursive_mutex mutex_;

@@ -46,7 +46,9 @@ data class FolderResponse(
     val breadcrumb: List<FolderBrief> = emptyList(),
     val folders: List<FolderItem> = emptyList(),
     val files: List<FileItem> = emptyList(),
-    val pagination: Pagination = Pagination()
+    val pagination: Pagination = Pagination(),
+    @SerialName("skip_intro") val skipIntro: Double = 0.0,
+    @SerialName("skip_outro") val skipOutro: Double = 0.0
 )
 
 @Serializable

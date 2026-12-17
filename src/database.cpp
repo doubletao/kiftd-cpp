@@ -155,7 +155,7 @@ bool Database::init_schema() {
         CREATE INDEX IF NOT EXISTS idx_folders_parent ON folders(parent_id);
         CREATE INDEX IF NOT EXISTS idx_files_folder ON files(folder_id);
         CREATE INDEX IF NOT EXISTS idx_shares_file ON shares(file_id);
-    )") && init_play_history_schema() && init_read_history_schema();
+    )") && init_play_history_schema() && init_read_history_schema() && init_folder_settings_schema();
 }
 
 // --- Users ---
@@ -949,6 +949,67 @@ bool Database::delete_read_history_by_file(const std::string& file_id) {
     bool ok = sqlite3_step(stmt) == SQLITE_DONE;
     sqlite3_finalize(stmt);
     return ok;
+}
+
+// --- Folder Settings (skip intro/outro) ---
+
+bool Database::init_folder_settings_schema() {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    return exec(R"(
+        CREATE TABLE IF NOT EXISTS folder_settings (
+            folder_id  TEXT PRIMARY KEY,
+            skip_intro REAL NOT NULL DEFAULT 0,
+            skip_outro REAL NOT NULL DEFAULT 0
+        );
+    )");
+}
+
+bool Database::set_folder_skip(const std::string& folder_id, double skip_intro, double skip_outro) {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    auto stmt = prepare(
+        "INSERT INTO folder_settings (folder_id, skip_intro, skip_outro) VALUES (?, ?, ?) "
+        "ON CONFLICT(folder_id) DO UPDATE SET skip_intro = excluded.skip_intro, skip_outro = excluded.skip_outro");
+    if (!stmt) return false;
+    sqlite3_bind_text(stmt, 1, folder_id.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_double(stmt, 2, skip_intro);
+    sqlite3_bind_double(stmt, 3, skip_outro);
+    bool ok = sqlite3_step(stmt) == SQLITE_DONE;
+    sqlite3_finalize(stmt);
+    return ok;
+}
+
+bool Database::get_folder_skip(const std::string& folder_id, double& skip_intro, double& skip_outro) {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    skip_intro = 0;
+    skip_outro = 0;
+    auto stmt = prepare("SELECT skip_intro, skip_outro FROM folder_settings WHERE folder_id = ?");
+    if (!stmt) return false;
+    sqlite3_bind_text(stmt, 1, folder_id.c_str(), -1, SQLITE_TRANSIENT);
+    bool found = false;
+    if (sqlite3_step(stmt) == SQLITE_ROW) {
+        skip_intro = sqlite3_column_double(stmt, 0);
+        skip_outro = sqlite3_column_double(stmt, 1);
+        found = true;
+    }
+    sqlite3_finalize(stmt);
+    return found;
+}
+
+bool Database::delete_folder_settings(const std::string& folder_id) {
+    {
+        std::lock_guard<std::recursive_mutex> lock(mutex_);
+        auto stmt = prepare("DELETE FROM folder_settings WHERE folder_id = ?");
+        if (stmt) {
+            sqlite3_bind_text(stmt, 1, folder_id.c_str(), -1, SQLITE_TRANSIENT);
+            sqlite3_step(stmt);
+            sqlite3_finalize(stmt);
+        }
+    }
+    auto sub = get_subfolders(folder_id);
+    for (auto& sf : sub) {
+        delete_folder_settings(sf.id);
+    }
+    return true;
 }
 
 } // namespace kiftd

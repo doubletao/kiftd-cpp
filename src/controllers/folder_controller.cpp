@@ -70,11 +70,16 @@ void register_folder_routes(crow::SimpleApp& app, Database& db, FileStore& store
 
         int total_pages = (total_files + page_size - 1) / page_size;
 
+        double skip_intro = 0, skip_outro = 0;
+        db.get_folder_skip(folder_id, skip_intro, skip_outro);
+
         nlohmann::json result;
         result["folder"] = {{"id", folder_id == "root" ? "root" : folder.id}, {"name", folder.name}};
         result["breadcrumb"] = breadcrumb;
         result["folders"] = folder_list;
         result["files"] = file_list;
+        result["skip_intro"] = skip_intro;
+        result["skip_outro"] = skip_outro;
         result["pagination"] = {
             {"page", page},
             {"page_size", page_size},
@@ -82,6 +87,35 @@ void register_folder_routes(crow::SimpleApp& app, Database& db, FileStore& store
             {"total_pages", total_pages}
         };
         return crow::response(200, result.dump());
+    });
+
+    // PUT /api/folders/<string>/skip - set skip intro/outro seconds for this folder
+    CROW_ROUTE(app, "/api/folders/<string>/skip")
+        .methods("PUT"_method)
+    ([&db, &secret_key](const crow::request& req, const std::string& folder_id) {
+        std::string user = get_user(req, secret_key);
+        if (user.empty()) return crow::response(401, R"({"error":"not logged in"})");
+
+        if (folder_id != "root") {
+            auto folder = db.get_folder(folder_id);
+            if (folder.id.empty()) return crow::response(404, R"({"error":"folder not found"})");
+        }
+
+        auto body = nlohmann::json::parse(req.body, nullptr, false);
+        if (body.is_discarded() || !body.contains("skip_intro") || !body.contains("skip_outro")) {
+            return crow::response(400, R"({"error":"invalid request"})");
+        }
+        double intro = 0, outro = 0;
+        try {
+            intro = std::max(0.0, body["skip_intro"].get<double>());
+            outro = std::max(0.0, body["skip_outro"].get<double>());
+        } catch (...) {
+            return crow::response(400, R"({"error":"invalid request"})");
+        }
+        if (!db.set_folder_skip(folder_id, intro, outro)) {
+            return crow::response(500, R"({"error":"save failed"})");
+        }
+        return crow::response(200, R"({"ok":true})");
     });
 
     // POST /api/folders - create folder
@@ -209,6 +243,7 @@ void register_folder_routes(crow::SimpleApp& app, Database& db, FileStore& store
         // Remove play/read history before delete_folder (needs subfolder records to exist)
         db.delete_all_play_history_in_folder(folder_id);
         db.delete_all_read_history_in_folder(folder_id);
+        db.delete_folder_settings(folder_id);
 
         if (!db.delete_folder(folder_id)) {
             return crow::response(500, R"({"error":"delete failed"})");
