@@ -156,8 +156,9 @@ internal class BrowseViewModel(private val api: ApiClient) : ViewModel() {
         return true
     }
 
-    /** Rebuild the folder stack from the server breadcrumb and open the history file. */
-    fun openHistory(item: PlayProgressEntity) {
+    /** Rebuild the folder stack from the server breadcrumb and open the history file.
+     *  Needs the network; offline playback should go through the local cache instead. */
+    fun openHistory(item: PlayProgressEntity, onError: (String) -> Unit = {}) {
         viewModelScope.launch {
             try {
                 Logger.i("Browse", "history jump folder=${item.folderId} file=${item.fileId}")
@@ -180,6 +181,7 @@ internal class BrowseViewModel(private val api: ApiClient) : ViewModel() {
                 load(1)
             } catch (e: Exception) {
                 Logger.e("Browse", "history jump failed", e)
+                onError(e.message ?: "jump failed")
             }
         }
     }
@@ -217,6 +219,10 @@ fun BrowseScreen(api: ApiClient, onLogout: () -> Unit) {
     val app = remember(context) { context.applicationContext as KiftdApp }
     var playingFile by remember { mutableStateOf<FileItem?>(null) }
     var playingLocal by remember { mutableStateOf<String?>(null) }
+    // Playback context is captured at open time so progress is saved to the
+    // record's own folder even when jumping straight from history (no navigation).
+    var playingFolderId by remember { mutableStateOf("") }
+    var playingFolderName by remember { mutableStateOf("") }
     var showHistory by remember { mutableStateOf(false) }
     var showOffline by remember { mutableStateOf(false) }
     var selectMode by remember { mutableStateOf(false) }
@@ -262,6 +268,8 @@ fun BrowseScreen(api: ApiClient, onLogout: () -> Unit) {
     LaunchedEffect(state.files, vm.pendingPlayFileId) {
         val id = vm.pendingPlayFileId ?: return@LaunchedEffect
         state.files.find { it.id == id }?.let {
+            playingFolderId = state.current.id
+            playingFolderName = state.current.name
             playingFile = it
             vm.pendingPlayFileId = null
         }
@@ -456,6 +464,8 @@ fun BrowseScreen(api: ApiClient, onLogout: () -> Unit) {
                                     when (fileExt(file.name)) {
                                         in VIDEO_EXTS -> scope.launch {
                                             playingLocal = app.downloader.cachedPath(file.id)
+                                            playingFolderId = state.current.id
+                                            playingFolderName = state.current.name
                                             playingFile = file
                                         }
 
@@ -495,8 +505,8 @@ fun BrowseScreen(api: ApiClient, onLogout: () -> Unit) {
     playingFile?.let { file ->
         PlayerScreen(
             file = file,
-            folderId = state.current.id,
-            folderName = state.current.name,
+            folderId = playingFolderId,
+            folderName = playingFolderName,
             session = app.session,
             progressStore = app.progressStore,
             localPath = playingLocal,
@@ -513,7 +523,23 @@ fun BrowseScreen(api: ApiClient, onLogout: () -> Unit) {
             onBack = { showHistory = false },
             onPlay = { item ->
                 showHistory = false
-                vm.openHistory(item)
+                scope.launch {
+                    // Offline-first: play straight from the local record + cache when possible.
+                    val local = app.downloader.cachedPath(item.fileId)
+                    if (local != null) {
+                        Logger.i("History", "offline play file=${item.fileId} via local cache")
+                        playingLocal = local
+                        playingFolderId = item.folderId
+                        playingFolderName = item.folderName
+                        playingFile = FileItem(id = item.fileId, name = item.fileName, size = 0)
+                    } else {
+                        vm.openHistory(item) { msg ->
+                            scope.launch {
+                                snackbar.showSnackbar("Cannot open (not cached, network needed): $msg")
+                            }
+                        }
+                    }
+                }
             }
         )
     }
@@ -525,6 +551,8 @@ fun BrowseScreen(api: ApiClient, onLogout: () -> Unit) {
             onPlay = { item ->
                 showOffline = false
                 playingLocal = item.path
+                playingFolderId = item.folderId
+                playingFolderName = item.folderName
                 playingFile = FileItem(id = item.fileId, name = item.name, size = item.size)
             }
         )
