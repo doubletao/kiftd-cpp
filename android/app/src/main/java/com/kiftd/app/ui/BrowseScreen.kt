@@ -226,6 +226,43 @@ private val VIDEO_EXTS = setOf(
 
 private fun fileExt(name: String): String = name.substringAfterLast('.', "").lowercase()
 
+/** Episode list + folder skip settings for playback opened outside the folder view. */
+private data class FolderPlay(
+    val episodes: List<Episode>,
+    val skipIntro: Double,
+    val skipOutro: Double
+)
+
+/** KIFTD_NATURAL-ish ordering: digit runs compare as numbers, rest lexicographically. */
+private fun naturalCompare(a: String, b: String): Int {
+    val x = a.lowercase()
+    val y = b.lowercase()
+    var i = 0
+    var j = 0
+    while (i < x.length && j < y.length) {
+        val cx = x[i]
+        val cy = y[j]
+        if (cx.isDigit() && cy.isDigit()) {
+            var i2 = i
+            while (i2 < x.length && x[i2].isDigit()) i2++
+            var j2 = j
+            while (j2 < y.length && y[j2].isDigit()) j2++
+            val nx = x.substring(i, i2).trimStart('0')
+            val ny = y.substring(j, j2).trimStart('0')
+            if (nx.length != ny.length) return nx.length - ny.length
+            val cmp = nx.compareTo(ny)
+            if (cmp != 0) return cmp
+            i = i2
+            j = j2
+        } else {
+            if (cx != cy) return cx.compareTo(cy)
+            i++
+            j++
+        }
+    }
+    return (x.length - i) - (y.length - j)
+}
+
 internal fun formatSize(bytes: Long): String = when {
     bytes >= 1L shl 30 -> "%.1f GB".format(bytes / (1L shl 30).toDouble())
     bytes >= 1L shl 20 -> "%.1f MB".format(bytes / (1L shl 20).toDouble())
@@ -293,6 +330,42 @@ fun BrowseScreen(api: ApiClient, onLogout: () -> Unit) {
         return state.files
             .filter { fileExt(it.name) in VIDEO_EXTS }
             .map { Episode(it, cached[it.id]?.path) }
+    }
+
+    // Playlist + skip settings for playback opened outside the folder view
+    // (history/offline entries). Server listing first — all pages, natural
+    // order, includes uncached episodes — falling back to this folder's cached
+    // videos when the server is unreachable. Null when nothing is playable.
+    suspend fun loadFolderPlay(folderId: String): FolderPlay? {
+        val cached = app.downloader.getCached()
+        val cachedById = cached.associateBy { it.fileId }
+        var skipIntro = 0.0
+        var skipOutro = 0.0
+        val serverFiles = runCatching {
+            var page = 1
+            val all = mutableListOf<FileItem>()
+            while (true) {
+                val resp = api.folders(folderId, page)
+                if (page == 1) {
+                    skipIntro = resp.skipIntro
+                    skipOutro = resp.skipOutro
+                }
+                all += resp.files
+                if (resp.files.isEmpty() || all.size >= resp.pagination.totalFiles) break
+                page++
+            }
+            all
+        }.getOrNull()
+        if (serverFiles != null) {
+            val eps = serverFiles.filter { fileExt(it.name) in VIDEO_EXTS }
+                .map { Episode(it, cachedById[it.id]?.path) }
+            if (eps.isNotEmpty()) return FolderPlay(eps, skipIntro, skipOutro)
+        }
+        val eps = cached
+            .filter { it.folderId == folderId && fileExt(it.name) in VIDEO_EXTS }
+            .sortedWith { a, b -> naturalCompare(a.name, b.name) }
+            .map { Episode(FileItem(it.fileId, it.name, it.size), it.path) }
+        return if (eps.isNotEmpty()) FolderPlay(eps, skipIntro, skipOutro) else null
     }
 
     fun downloadFiles(files: List<FileItem>, target: Int) {
@@ -1120,13 +1193,15 @@ fun BrowseScreen(api: ApiClient, onLogout: () -> Unit) {
                     val local = app.downloader.cachedPath(item.fileId)
                     if (local != null) {
                         Logger.i("History", "offline play file=${item.fileId} via local cache")
+                        // Full episode list + skip settings when the server is
+                        // reachable; this folder's cached videos otherwise.
+                        val play = loadFolderPlay(item.folderId)
                         playingLocal = local
                         playingFolderId = item.folderId
                         playingFolderName = item.folderName
-                        // Offline playback cannot fetch the folder's skip settings
-                        playingSkipIntro = 0.0
-                        playingSkipOutro = 0.0
-                        playingPlaylist = null
+                        playingSkipIntro = play?.skipIntro ?: 0.0
+                        playingSkipOutro = play?.skipOutro ?: 0.0
+                        playingPlaylist = play?.episodes
                         playingFile = FileItem(id = item.fileId, name = item.fileName, size = 0)
                     } else {
                         vm.openHistory(item) { msg ->
@@ -1146,13 +1221,16 @@ fun BrowseScreen(api: ApiClient, onLogout: () -> Unit) {
             onBack = { showOffline = false },
             onPlay = { item ->
                 showOffline = false
-                playingLocal = item.path
-                playingFolderId = item.folderId
-                playingFolderName = item.folderName
-                playingSkipIntro = 0.0
-                playingSkipOutro = 0.0
-                playingPlaylist = null
-                playingFile = FileItem(id = item.fileId, name = item.name, size = item.size)
+                scope.launch {
+                    val play = loadFolderPlay(item.folderId)
+                    playingLocal = item.path
+                    playingFolderId = item.folderId
+                    playingFolderName = item.folderName
+                    playingSkipIntro = play?.skipIntro ?: 0.0
+                    playingSkipOutro = play?.skipOutro ?: 0.0
+                    playingPlaylist = play?.episodes
+                    playingFile = FileItem(id = item.fileId, name = item.name, size = item.size)
+                }
             }
         )
     }
