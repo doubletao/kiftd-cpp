@@ -195,8 +195,8 @@ fun PlayerScreen(
                     // previous episode ended — record it as complete (the 15s
                     // timer alone would leave it up to 15s short).
                     override fun onPositionDiscontinuity(
-                        oldPosition: MediaItem.PositionInfo,
-                        newPosition: MediaItem.PositionInfo,
+                        oldPosition: Player.PositionInfo,
+                        newPosition: Player.PositionInfo,
                         reason: Int
                     ) {
                         if (reason != Player.DISCONTINUITY_REASON_AUTO_TRANSITION) return
@@ -217,7 +217,7 @@ fun PlayerScreen(
     }
 
     fun saveProgressNow() {
-        val ep = episodes.getOrNull(player.currentMediaItemIndex) ?: currentFile
+        val ep = episodes.getOrNull(player.currentMediaItemIndex) ?: Episode(currentFile, null)
         val position = player.currentPosition
         val duration = player.duration
         Logger.i(
@@ -431,7 +431,8 @@ fun PlayerScreen(
         while (true) {
             delay(15_000)
             if (player.isPlaying) {
-                val ep = episodes.getOrNull(player.currentMediaItemIndex) ?: currentFile
+                val ep = episodes.getOrNull(player.currentMediaItemIndex)
+                    ?: Episode(currentFile, null)
                 val duration = player.duration
                 progressStore.save(
                     folderId, ep.file.id,
