@@ -15,7 +15,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -28,6 +27,8 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.BrightnessHigh
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.SkipNext
+import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -40,6 +41,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -73,6 +75,9 @@ import kotlinx.coroutines.launch
 
 private enum class GestureMode { NONE, BRIGHTNESS, VOLUME, SEEK }
 
+/** One playable episode: the file plus its local cache path when available. */
+data class Episode(val file: FileItem, val localPath: String?)
+
 @Composable
 fun PlayerScreen(
     file: FileItem,
@@ -81,6 +86,7 @@ fun PlayerScreen(
     session: SessionStore,
     progressStore: ProgressStore,
     localPath: String? = null,
+    playlist: List<Episode>? = null,
     skipIntroSec: Double = 0.0,
     skipOutroSec: Double = 0.0,
     onClose: () -> Unit
@@ -95,6 +101,12 @@ fun PlayerScreen(
     var controllerVisible by remember { mutableStateOf(true) }
     // Set by the AndroidView so gesture-layer taps can toggle the controller
     var playerViewInstance by remember { mutableStateOf<PlayerView?>(null) }
+
+    val scope = rememberCoroutineScope()
+    // Episode playlist in server (natural) order; a single file when not provided.
+    val episodes = playlist ?: listOf(Episode(file, localPath))
+    // Episode currently loaded in the player; updated on media transitions.
+    var currentFile by remember { mutableStateOf(file) }
 
     fun resetGesture() {
         gestureMode = GestureMode.NONE
@@ -126,18 +138,17 @@ fun PlayerScreen(
     // Local cache plays from disk (no cookie needed); network playback needs the
     // session cookie attached manually because OkHttp's jar does not cover ExoPlayer.
     val player = remember {
-        Logger.i("Player", "create file=${file.name} id=${file.id} local=${localPath != null}")
-        val mediaFactory = if (localPath != null) {
-            DefaultDataSource.Factory(context)
-        } else {
-            val cookie = session.cookie
-            DefaultHttpDataSource.Factory()
-                .setConnectTimeoutMs(15_000)
-                .setReadTimeoutMs(30_000)
-                .setDefaultRequestProperties(
-                    if (cookie.isNotEmpty()) mapOf("Cookie" to "kiftd_user=$cookie") else emptyMap()
-                )
-        }
+        Logger.i("Player", "create file=${file.name} id=${file.id} episodes=${episodes.size}")
+        val cookie = session.cookie
+        val httpFactory = DefaultHttpDataSource.Factory()
+            .setConnectTimeoutMs(15_000)
+            .setReadTimeoutMs(30_000)
+            .setDefaultRequestProperties(
+                if (cookie.isNotEmpty()) mapOf("Cookie" to "kiftd_user=$cookie") else emptyMap()
+            )
+        // One factory for the whole playlist: file:// reads from disk, http(s)
+        // goes through the cookie-attached factory (mixed cached/network episodes).
+        val mediaFactory = DefaultDataSource.Factory(context, httpFactory)
         ExoPlayer.Builder(context)
             .setMediaSourceFactory(DefaultMediaSourceFactory(mediaFactory))
             .build()
@@ -151,12 +162,100 @@ fun PlayerScreen(
                     override fun onPlaybackStateChanged(playbackState: Int) {
                         when (playbackState) {
                             Player.STATE_READY -> Logger.i("Player", "STATE_READY duration=${exo.duration}ms")
-                            Player.STATE_ENDED -> Logger.i("Player", "STATE_ENDED")
+                            Player.STATE_ENDED -> {
+                                Logger.i("Player", "STATE_ENDED")
+                                // Series over: record the finished watch so it is not resumed.
+                                val ep = episodes.getOrNull(exo.currentMediaItemIndex)
+                                val pos = exo.currentPosition
+                                val dur = exo.duration
+                                if (ep != null) {
+                                    CoroutineScope(Dispatchers.IO).launch {
+                                        progressStore.save(
+                                            folderId, ep.file.id,
+                                            pos / 1000.0,
+                                            if (dur > 0) dur / 1000.0 else 0.0,
+                                            fileName = ep.file.name,
+                                            folderName = folderName
+                                        )
+                                    }
+                                }
+                            }
                             Player.STATE_BUFFERING -> Logger.d("Player", "STATE_BUFFERING")
+                        }
+                    }
+
+                    override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                        val ep = episodes.getOrNull(exo.currentMediaItemIndex) ?: return
+                        currentFile = ep.file
+                        errorText = null
+                        Logger.i("Player", "episode -> ${ep.file.name} reason=$reason")
+                    }
+
+                    // Natural auto-advance: oldPosition still holds where the
+                    // previous episode ended — record it as complete (the 15s
+                    // timer alone would leave it up to 15s short).
+                    override fun onPositionDiscontinuity(
+                        oldPosition: MediaItem.PositionInfo,
+                        newPosition: MediaItem.PositionInfo,
+                        reason: Int
+                    ) {
+                        if (reason != Player.DISCONTINUITY_REASON_AUTO_TRANSITION) return
+                        val prev = episodes.getOrNull(oldPosition.mediaItemIndex) ?: return
+                        val pos = oldPosition.positionMs
+                        Logger.i("Player", "auto-advance save ${prev.file.name} pos=${pos}ms")
+                        CoroutineScope(Dispatchers.IO).launch {
+                            progressStore.save(
+                                folderId, prev.file.id,
+                                pos / 1000.0, pos / 1000.0,
+                                fileName = prev.file.name,
+                                folderName = folderName
+                            )
                         }
                     }
                 })
             }
+    }
+
+    fun saveProgressNow() {
+        val ep = episodes.getOrNull(player.currentMediaItemIndex) ?: currentFile
+        val position = player.currentPosition
+        val duration = player.duration
+        Logger.i(
+            "Player",
+            "save pos=${position}ms dur=${if (duration > 0) duration else "unset"}ms file=${ep.file.name}"
+        )
+        CoroutineScope(Dispatchers.IO).launch {
+            progressStore.save(
+                folderId, ep.file.id,
+                position / 1000.0,
+                if (duration > 0) duration / 1000.0 else 0.0,
+                fileName = ep.file.name,
+                folderName = folderName
+            )
+        }
+    }
+
+    fun switchEpisode(dir: Int) {
+        val idx = player.currentMediaItemIndex + dir
+        if (idx !in episodes.indices) return
+        val target = episodes[idx]
+        Logger.i("Player", "switchEpisode dir=$dir idx=$idx file=${target.file.name}")
+        scope.launch {
+            // Read the pre-switch record first so a previous watch of the target
+            // episode survives the save of the current one.
+            val saved = progressStore.get(folderId)
+            saveProgressNow()
+            val startMs = if (
+                saved != null && saved.fileId == target.file.id && saved.position > 5.0 &&
+                (saved.duration <= 0.0 || saved.position < saved.duration - 5.0)
+            ) {
+                Logger.i("Player", "switch resume ${saved.position}s")
+                (saved.position * 1000).toLong()
+            } else {
+                0L
+            }
+            player.seekTo(idx, startMs)
+        }
     }
 
     // Gesture zones live in separate non-overlapping boxes so each touch hits
@@ -301,10 +400,13 @@ fun PlayerScreen(
     }
 
     LaunchedEffect(player) {
-        val uri = localPath?.let { "file://$it" }
-            ?: (session.serverUrl + "/api/files/" + file.id + "/preview")
-        Logger.i("Player", "media uri=$uri")
-        player.setMediaItem(MediaItem.fromUri(uri))
+        val startIndex = episodes.indexOfFirst { it.file.id == file.id }.coerceAtLeast(0)
+        val items = episodes.map { ep ->
+            val uri = ep.localPath?.let { "file://$it" }
+                ?: (session.serverUrl + "/api/files/" + ep.file.id + "/preview")
+            MediaItem.fromUri(uri)
+        }
+        Logger.i("Player", "media items=${items.size} start=$startIndex")
 
         val saved = progressStore.get(folderId)
         Logger.i(
@@ -312,38 +414,43 @@ fun PlayerScreen(
             "resume check folder=$folderId saved=" +
                 (saved?.let { "file=${it.fileId} pos=${it.position}" } ?: "none")
         )
+        var startMs = 0L
         if (saved != null && saved.fileId == file.id && saved.position > 5.0 &&
             (saved.duration <= 0.0 || saved.position < saved.duration - 5.0)
         ) {
             Logger.i("Player", "seekTo ${saved.position}s")
-            player.seekTo((saved.position * 1000).toLong())
+            startMs = (saved.position * 1000).toLong()
         }
+        player.setMediaItems(items, startIndex, startMs)
         player.prepare()
         player.playWhenReady = true
     }
 
-    // Periodic save while playing
+    // Periodic save while playing (id/name follow the loaded episode)
     LaunchedEffect(player) {
         while (true) {
             delay(15_000)
             if (player.isPlaying) {
+                val ep = episodes.getOrNull(player.currentMediaItemIndex) ?: currentFile
                 val duration = player.duration
                 progressStore.save(
-                    folderId, file.id,
+                    folderId, ep.file.id,
                     player.currentPosition / 1000.0,
                     if (duration > 0) duration / 1000.0 else 0.0,
-                    fileName = file.name,
+                    fileName = ep.file.name,
                     folderName = folderName
                 )
             }
         }
     }
 
-    // Folder skip intro/outro: jump past the intro once near the start; when the
-    // remaining time reaches the outro threshold, end playback (web parity).
-    LaunchedEffect(player) {
+    // Folder skip intro/outro re-applied per episode: jump past the intro once
+    // near the start; when the remaining time reaches the outro threshold, move
+    // to the next episode (or end playback on the last one), web parity.
+    LaunchedEffect(player, currentFile.id) {
         if (skipIntroSec <= 0 && skipOutroSec <= 0) return@LaunchedEffect
         var introSkipped = false
+        var outroFired = false
         while (true) {
             delay(500)
             val dur = player.duration
@@ -356,11 +463,16 @@ fun PlayerScreen(
                     player.seekTo(introMs)
                 }
             }
-            if (skipOutroSec > 0 && dur > 0 && pos < dur &&
+            if (!outroFired && skipOutroSec > 0 && player.isPlaying && dur > 0 && pos < dur &&
                 (dur - pos) <= (skipOutroSec * 1000).toLong()
             ) {
-                Logger.i("Player", "skip outro -> end (pos=$pos dur=$dur)")
-                player.seekTo(dur)
+                outroFired = true
+                Logger.i("Player", "skip outro -> next (pos=$pos dur=$dur)")
+                if (player.currentMediaItemIndex < episodes.lastIndex) {
+                    switchEpisode(1)
+                } else {
+                    player.seekTo(dur)
+                }
             }
         }
     }
@@ -368,21 +480,7 @@ fun PlayerScreen(
     // Final save + release when leaving the screen
     DisposableEffect(player) {
         onDispose {
-            val position = player.currentPosition
-            val duration = player.duration
-            Logger.i(
-                "Player",
-                "dispose pos=${position}ms dur=${if (duration > 0) duration else "unset"}ms, saving"
-            )
-            CoroutineScope(Dispatchers.IO).launch {
-                progressStore.save(
-                    folderId, file.id,
-                    position / 1000.0,
-                    if (duration > 0) duration / 1000.0 else 0.0,
-                    fileName = file.name,
-                    folderName = folderName
-                )
-            }
+            saveProgressNow()
             player.release()
         }
     }
@@ -394,6 +492,10 @@ fun PlayerScreen(
                 val playerView = PlayerView(viewContext)
                 playerView.useController = true
                 playerView.setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
+                // Episode navigation lives in the top bar (disabled at the ends like
+                // the web player); the built-in buttons lack playlist semantics.
+                playerView.setShowPreviousButton(false)
+                playerView.setShowNextButton(false)
                 playerView.setControllerVisibilityListener(
                     PlayerView.ControllerVisibilityListener { visibility ->
                         controllerVisible = visibility == View.VISIBLE
@@ -510,14 +612,32 @@ fun PlayerScreen(
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", tint = Color.White)
                 }
                 Text(
-                    file.name,
+                    currentFile.name,
                     color = Color.White,
                     style = MaterialTheme.typography.titleSmall,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(end = 16.dp)
+                    modifier = Modifier.weight(1f).padding(end = 16.dp)
                 )
-                Spacer(Modifier.weight(1f))
+                if (episodes.size > 1) {
+                    val idx = episodes.indexOfFirst { it.file.id == currentFile.id }
+                        .coerceAtLeast(0)
+                    IconButton(onClick = { switchEpisode(-1) }, enabled = idx > 0) {
+                        Icon(Icons.Default.SkipPrevious, "Previous episode", tint = Color.White)
+                    }
+                    Text(
+                        "${idx + 1} / ${episodes.size}",
+                        color = Color.White,
+                        style = MaterialTheme.typography.labelMedium,
+                        modifier = Modifier.padding(horizontal = 4.dp)
+                    )
+                    IconButton(
+                        onClick = { switchEpisode(1) },
+                        enabled = idx < episodes.lastIndex
+                    ) {
+                        Icon(Icons.Default.SkipNext, "Next episode", tint = Color.White)
+                    }
+                }
                 IconButton(onClick = {
                     locked = true
                     resetGesture()

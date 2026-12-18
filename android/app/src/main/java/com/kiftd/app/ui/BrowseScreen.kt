@@ -260,6 +260,9 @@ fun BrowseScreen(api: ApiClient, onLogout: () -> Unit) {
     var playingFolderName by remember { mutableStateOf("") }
     var playingSkipIntro by remember { mutableStateOf(0.0) }
     var playingSkipOutro by remember { mutableStateOf(0.0) }
+    // Video episodes of the opened folder, in server (natural-sorted) order; null
+    // for single-episode playback (offline/history-local records).
+    var playingPlaylist by remember { mutableStateOf<List<Episode>?>(null) }
     var showHistory by remember { mutableStateOf(false) }
     var showOffline by remember { mutableStateOf(false) }
     var showTasks by remember { mutableStateOf(false) }
@@ -282,6 +285,15 @@ fun BrowseScreen(api: ApiClient, onLogout: () -> Unit) {
     val notifLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted -> Logger.i("Browse", "POST_NOTIFICATIONS granted=$granted") }
+
+    // Episode playlist for the current folder: video files in listing order with
+    // their cached local paths (cached episodes play from disk).
+    suspend fun buildPlaylist(): List<Episode> {
+        val cached = app.downloader.getCached().associateBy { it.fileId }
+        return state.files
+            .filter { fileExt(it.name) in VIDEO_EXTS }
+            .map { Episode(it, cached[it.id]?.path) }
+    }
 
     fun downloadFiles(files: List<FileItem>, target: Int) {
         if (files.isEmpty()) return
@@ -389,6 +401,7 @@ fun BrowseScreen(api: ApiClient, onLogout: () -> Unit) {
             playingFolderName = state.current.name
             playingSkipIntro = state.skipIntro
             playingSkipOutro = state.skipOutro
+            playingPlaylist = buildPlaylist()
             playingFile = it
             vm.pendingPlayFileId = null
         }
@@ -781,6 +794,7 @@ fun BrowseScreen(api: ApiClient, onLogout: () -> Unit) {
                                             playingFolderName = state.current.name
                                             playingSkipIntro = state.skipIntro
                                             playingSkipOutro = state.skipOutro
+                                            playingPlaylist = buildPlaylist()
                                             playingFile = file
                                         }
 
@@ -807,6 +821,7 @@ fun BrowseScreen(api: ApiClient, onLogout: () -> Unit) {
                                             playingFolderName = state.current.name
                                             playingSkipIntro = state.skipIntro
                                             playingSkipOutro = state.skipOutro
+                                            playingPlaylist = buildPlaylist()
                                             playingFile = file
                                         }
                                     }
@@ -1083,11 +1098,13 @@ fun BrowseScreen(api: ApiClient, onLogout: () -> Unit) {
             session = app.session,
             progressStore = app.progressStore,
             localPath = playingLocal,
+            playlist = playingPlaylist,
             skipIntroSec = playingSkipIntro,
             skipOutroSec = playingSkipOutro,
             onClose = {
                 playingFile = null
                 playingLocal = null
+                playingPlaylist = null
             }
         )
     }
@@ -1109,6 +1126,7 @@ fun BrowseScreen(api: ApiClient, onLogout: () -> Unit) {
                         // Offline playback cannot fetch the folder's skip settings
                         playingSkipIntro = 0.0
                         playingSkipOutro = 0.0
+                        playingPlaylist = null
                         playingFile = FileItem(id = item.fileId, name = item.fileName, size = 0)
                     } else {
                         vm.openHistory(item) { msg ->
@@ -1133,6 +1151,7 @@ fun BrowseScreen(api: ApiClient, onLogout: () -> Unit) {
                 playingFolderName = item.folderName
                 playingSkipIntro = 0.0
                 playingSkipOutro = 0.0
+                playingPlaylist = null
                 playingFile = FileItem(id = item.fileId, name = item.name, size = item.size)
             }
         )
