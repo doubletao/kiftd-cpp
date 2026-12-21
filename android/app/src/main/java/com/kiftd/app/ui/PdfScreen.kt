@@ -39,8 +39,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import coil.ImageLoader
 import coil.compose.AsyncImage
 import com.kiftd.app.data.ApiClient
 import com.kiftd.app.data.FileItem
@@ -79,6 +81,14 @@ fun PdfScreen(
     var pendingRestore by remember { mutableStateOf(1) }
     var localPages by remember { mutableStateOf<Set<Int>?>(null) }
     val listState = rememberLazyListState()
+    val context = LocalContext.current
+    // Page images need the session cookie: build a loader on the shared
+    // ApiClient OkHttp client (carries the cookie jar).
+    val imageLoader = remember(context) {
+        ImageLoader.Builder(context.applicationContext)
+            .callFactory(api.http)
+            .build()
+    }
     val progress by cache.progress.collectAsState()
     val doneIds by cache.doneIds.collectAsState()
     val fileProgress = progress[currentFile.id]
@@ -283,6 +293,7 @@ fun PdfScreen(
                                 model = model,
                                 contentDescription = "Page $page",
                                 contentScale = ContentScale.Fit,
+                                imageLoader = imageLoader,
                                 modifier = Modifier.fillMaxSize()
                             )
                         }
