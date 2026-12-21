@@ -86,6 +86,48 @@ fun PlayHistoryItem.toEntity(dirty: Boolean = false) = PlayProgressEntity(
 )
 
 @Serializable
+data class PdfPagesMeta(
+    val pages: Int = 0,
+    val width: Int = 0,
+    val height: Int = 0,
+    val heights: List<Int> = emptyList()
+)
+
+@Serializable
+data class ReadSyncRecord(
+    @SerialName("folder_id") val folderId: String,
+    @SerialName("file_id") val fileId: String,
+    val page: Int,
+    @SerialName("total_pages") val totalPages: Int,
+    @SerialName("updated_at") val updatedAt: String
+)
+
+@Serializable
+data class ReadSyncRequest(val records: List<ReadSyncRecord>)
+
+@Serializable
+data class ReadHistoryItem(
+    @SerialName("folder_id") val folderId: String,
+    @SerialName("folder_name") val folderName: String = "",
+    @SerialName("file_id") val fileId: String,
+    @SerialName("file_name") val fileName: String = "",
+    val page: Int,
+    @SerialName("total_pages") val totalPages: Int,
+    @SerialName("updated_at") val updatedAt: String
+)
+
+fun ReadHistoryItem.toEntity(dirty: Boolean = false) = ReadProgressEntity(
+    folderId = folderId,
+    fileId = fileId,
+    fileName = fileName,
+    folderName = folderName,
+    page = page,
+    totalPages = totalPages,
+    updatedAt = updatedAt,
+    dirty = dirty
+)
+
+@Serializable
 data class CreateShareResponse(
     val id: String,
     @SerialName("file_name") val fileName: String = ""

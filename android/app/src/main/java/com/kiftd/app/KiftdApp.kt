@@ -5,6 +5,7 @@ import com.kiftd.app.data.ApiClient
 import com.kiftd.app.data.AppDatabase
 import com.kiftd.app.data.Downloader
 import com.kiftd.app.data.ProgressStore
+import com.kiftd.app.data.ReadProgressStore
 import com.kiftd.app.data.SessionStore
 import com.kiftd.app.util.CrashHandler
 import com.kiftd.app.util.Logger
@@ -15,6 +16,8 @@ class KiftdApp : Application() {
     lateinit var api: ApiClient
         private set
     lateinit var progressStore: ProgressStore
+        private set
+    lateinit var readStore: ReadProgressStore
         private set
     lateinit var downloader: Downloader
         private set
@@ -27,6 +30,7 @@ class KiftdApp : Application() {
         api = ApiClient(session)
         val db = AppDatabase.get(this)
         progressStore = ProgressStore(db)
+        readStore = ReadProgressStore(db)
         downloader = Downloader(api, db, this)
         Logger.i(
             "App",

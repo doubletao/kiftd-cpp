@@ -204,6 +204,26 @@ class ApiClient(private val session: SessionStore) {
         val (code, text) = call("PUT", "/api/folders/$folderId/skip", body)
         if (code != 200) throw ApiException(errorOf(text, code))
     }
+
+    suspend fun pdfPages(fileId: String): PdfPagesMeta {
+        val (code, text) = call("GET", "/api/files/$fileId/pages")
+        if (code != 200) throw ApiException(errorOf(text, code))
+        return json.decodeFromString(PdfPagesMeta.serializer(), text)
+    }
+
+    fun pdfPageUrl(fileId: String, page: Int): String = absolute("/api/files/$fileId/page/$page")
+
+    suspend fun syncReadHistory(records: List<ReadSyncRecord>): List<ReadHistoryItem> {
+        val body = json.encodeToString(ReadSyncRequest.serializer(), ReadSyncRequest(records))
+        val (code, text) = call("POST", "/api/read-history/sync", body)
+        if (code != 200) throw ApiException(errorOf(text, code))
+        return json.decodeFromString(ListSerializer(ReadHistoryItem.serializer()), text)
+    }
+
+    suspend fun deleteReadHistory(folderId: String) {
+        val (code, text) = call("DELETE", "/api/read-history/$folderId")
+        if (code != 200) throw ApiException(errorOf(text, code))
+    }
 }
 
 @Serializable
