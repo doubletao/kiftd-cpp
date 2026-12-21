@@ -6,7 +6,6 @@ import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -63,17 +62,17 @@ class MainViewModel(
                     SessionState.LoggedIn
                 }
             }
-            if (state == SessionState.LoggedIn) syncPlayProgress()
+            if (state == SessionState.LoggedIn) pushProgress()
         }
     }
 
     fun onLoggedIn() {
         Logger.i("Session", "login success -> LoggedIn")
         state = SessionState.LoggedIn
-        syncPlayProgress()
+        pushProgress()
     }
 
-    private fun syncPlayProgress() {
+    fun pushProgress() {
         viewModelScope.launch {
             try {
                 progressStore.syncWithServer(api)
@@ -93,14 +92,20 @@ class MainViewModel(
 }
 
 class MainActivity : ComponentActivity() {
+    private var mainVm: MainViewModel? = null
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val app = application as KiftdApp
+        val factory = object : ViewModelProvider.Factory {
+            @Suppress("UNCHECKED_CAST")
+            override fun <T : ViewModel> create(modelClass: Class<T>): T =
+                MainViewModel(app.api, app.session, app.progressStore) as T
+        }
+        val vm = ViewModelProvider(this, factory)[MainViewModel::class.java]
+        mainVm = vm
         setContent {
             KiftdTheme {
-                val vm: MainViewModel = viewModelFactory {
-                    MainViewModel(app.api, app.session, app.progressStore)
-                }
                 when (vm.state) {
                     SessionState.Checking -> Box(Modifier.fillMaxSize(), Alignment.Center) {
                         CircularProgressIndicator()
@@ -120,13 +125,11 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
-}
 
-@Composable
-private fun viewModelFactory(create: () -> MainViewModel): MainViewModel {
-    val factory = object : ViewModelProvider.Factory {
-        @Suppress("UNCHECKED_CAST")
-        override fun <T : ViewModel> create(modelClass: Class<T>): T = create() as T
+    override fun onStop() {
+        super.onStop()
+        // Leaving the app (home, task switcher, rotation-free exit): flush
+        // progress so the server is updated without waiting for next launch.
+        mainVm?.pushProgress()
     }
-    return androidx.lifecycle.viewmodel.compose.viewModel(factory = factory)
 }

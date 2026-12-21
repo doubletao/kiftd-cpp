@@ -368,6 +368,17 @@ fun BrowseScreen(api: ApiClient, onLogout: () -> Unit) {
         return if (eps.isNotEmpty()) FolderPlay(eps, skipIntro, skipOutro) else null
     }
 
+    // Push local progress records to the server (no-op when offline: the dirty
+    // flags survive and the next attempt retries). delayMs lets the caller wait
+    // for a just-issued local save to land in Room first.
+    fun pushProgress(delayMs: Long = 0) {
+        scope.launch {
+            if (delayMs > 0) delay(delayMs)
+            runCatching { app.progressStore.syncWithServer(api) }
+                .onFailure { Logger.i("Sync", "push failed: ${it.message}") }
+        }
+    }
+
     fun downloadFiles(files: List<FileItem>, target: Int) {
         if (files.isEmpty()) return
         val folderId = state.current.id
@@ -477,6 +488,17 @@ fun BrowseScreen(api: ApiClient, onLogout: () -> Unit) {
             playingPlaylist = buildPlaylist()
             playingFile = it
             vm.pendingPlayFileId = null
+        }
+    }
+
+    // Keep the server current while a video plays: local saves run every 15s,
+    // push them every 30s so other devices see progress without waiting for
+    // the next app launch.
+    LaunchedEffect(playingFile) {
+        if (playingFile == null) return@LaunchedEffect
+        while (true) {
+            delay(30_000)
+            pushProgress()
         }
     }
 
@@ -1178,6 +1200,9 @@ fun BrowseScreen(api: ApiClient, onLogout: () -> Unit) {
                 playingFile = null
                 playingLocal = null
                 playingPlaylist = null
+                // The player's final save lands in Room right after disposal;
+                // give it a beat, then push so the server sees the exit state.
+                pushProgress(delayMs = 1_000)
             }
         )
     }

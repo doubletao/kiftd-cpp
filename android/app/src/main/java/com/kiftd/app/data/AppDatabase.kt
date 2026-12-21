@@ -36,8 +36,8 @@ interface PlayProgressDao {
     @Upsert
     suspend fun upsert(record: PlayProgressEntity)
 
-    @Query("UPDATE play_progress SET dirty = 0")
-    suspend fun clearDirty()
+    @Query("UPDATE play_progress SET dirty = 0 WHERE folderId = :folderId AND updatedAt = :updatedAt")
+    suspend fun clearDirty(folderId: String, updatedAt: String)
 
     @Query("DELETE FROM play_progress WHERE folderId = :folderId")
     suspend fun delete(folderId: String)

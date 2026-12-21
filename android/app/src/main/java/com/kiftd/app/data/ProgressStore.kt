@@ -37,9 +37,10 @@ class ProgressStore(private val db: AppDatabase) {
 
     /**
      * Two-way sync with the server: push local dirty records (LWW on the server),
-     * then merge the full server list back. After a successful push every local
-     * record has been acknowledged, so dirty flags are cleared; afterwards the
-     * server value wins only when strictly newer.
+     * then merge the full server list back. Each pushed record's dirty flag is
+     * cleared individually (matching updatedAt) so a concurrent save of the same
+     * record is not lost; afterwards the server value wins only when strictly
+     * newer.
      */
     suspend fun syncWithServer(api: ApiClient) {
         val dirty = dao.getDirty()
@@ -54,7 +55,7 @@ class ProgressStore(private val db: AppDatabase) {
             )
         }
         val remote = api.syncPlayHistory(records)
-        dao.clearDirty()
+        for (r in records) dao.clearDirty(r.folderId, r.updatedAt)
 
         var inserted = 0
         var replaced = 0
