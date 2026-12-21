@@ -43,7 +43,10 @@ fun OfflineScreen(
     var records by remember { mutableStateOf<List<OfflineFileEntity>?>(null) }
 
     suspend fun reload() {
-        records = downloader.getCached()
+        // PDFs are excluded: their offline form is the reader's page-image
+        // cache reached via history, and the raw file cannot be rendered here
+        // (opening one used to launch it as a video).
+        records = downloader.getCached().filter { fileExt(it.name) != "pdf" }
     }
 
     LaunchedEffect(Unit) {

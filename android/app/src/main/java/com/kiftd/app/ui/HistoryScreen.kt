@@ -9,6 +9,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.InsertDriveFile
+import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -29,6 +31,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import com.kiftd.app.data.PlayProgressEntity
 import com.kiftd.app.data.ProgressStore
+import com.kiftd.app.data.ReadProgressEntity
+import com.kiftd.app.data.ReadProgressStore
 import com.kiftd.app.util.Logger
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -56,18 +60,37 @@ internal fun formatUtcLocal(utc: String): String {
     }
 }
 
+// Merged video + PDF history (web PlayHistoryView semantics): one list sorted
+// by updated_at desc, distinguished by a type icon and progress column.
+private sealed interface HistoryEntry {
+    val updatedAt: String
+
+    data class Video(val record: PlayProgressEntity) : HistoryEntry {
+        override val updatedAt: String get() = record.updatedAt
+    }
+
+    data class Read(val record: ReadProgressEntity) : HistoryEntry {
+        override val updatedAt: String get() = record.updatedAt
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HistoryScreen(
     progressStore: ProgressStore,
+    readStore: ReadProgressStore,
     onBack: () -> Unit,
-    onPlay: (PlayProgressEntity) -> Unit
+    onPlay: (PlayProgressEntity) -> Unit,
+    onRead: (ReadProgressEntity) -> Unit
 ) {
-    var records by remember { mutableStateOf<List<PlayProgressEntity>?>(null) }
+    var entries by remember { mutableStateOf<List<HistoryEntry>?>(null) }
 
     LaunchedEffect(Unit) {
-        Logger.i("History", "loading play history")
-        records = progressStore.getAllSorted()
+        Logger.i("History", "loading play + read history")
+        val videos = progressStore.getAllSorted().map { HistoryEntry.Video(it) }
+        val reads = readStore.getAllSorted().map { HistoryEntry.Read(it) }
+        // UTC "YYYY-MM-DD HH:MM:SS" strings sort chronologically.
+        entries = (videos + reads).sortedByDescending { it.updatedAt }
     }
 
     BackHandler { onBack() }
@@ -75,7 +98,7 @@ fun HistoryScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Play history") },
+                title = { Text("History") },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back")
@@ -85,41 +108,84 @@ fun HistoryScreen(
         }
     ) { padding ->
         val body = Modifier.padding(padding)
-        val list = records
+        val list = entries
         if (list == null) {
             Box(body.fillMaxSize(), Alignment.Center) { CircularProgressIndicator() }
         } else if (list.isEmpty()) {
             Box(body.fillMaxSize(), Alignment.Center) { Text("No history yet") }
         } else {
             LazyColumn(body.fillMaxSize()) {
-                items(list, key = { it.folderId }) { item ->
-                    ListItem(
-                        headlineContent = {
-                            Text(
-                                item.fileName.ifEmpty { item.fileId.take(8) },
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                items(list, key = { e ->
+                    when (e) {
+                        is HistoryEntry.Video -> "v:${e.record.folderId}"
+                        is HistoryEntry.Read -> "r:${e.record.folderId}"
+                    }
+                }) { entry ->
+                    when (entry) {
+                        is HistoryEntry.Video -> {
+                            val item = entry.record
+                            ListItem(
+                                leadingContent = { Icon(Icons.Default.Movie, null) },
+                                headlineContent = {
+                                    Text(
+                                        item.fileName.ifEmpty { item.fileId.take(8) },
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                },
+                                supportingContent = {
+                                    Text(
+                                        listOfNotNull(
+                                            item.folderName.takeIf { it.isNotEmpty() },
+                                            "${formatTime(item.position)} / ${formatTime(item.duration)}",
+                                            formatUtcLocal(item.updatedAt)
+                                        ).joinToString(" · "),
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                },
+                                modifier = Modifier.clickable {
+                                    Logger.i(
+                                        "History",
+                                        "open folder=${item.folderId} file=${item.fileId} pos=${item.position}"
+                                    )
+                                    onPlay(item)
+                                }
                             )
-                        },
-                        supportingContent = {
-                            Text(
-                                listOfNotNull(
-                                    item.folderName.takeIf { it.isNotEmpty() },
-                                    "${formatTime(item.position)} / ${formatTime(item.duration)}",
-                                    formatUtcLocal(item.updatedAt)
-                                ).joinToString(" · "),
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        },
-                        modifier = Modifier.clickable {
-                            Logger.i(
-                                "History",
-                                "open folder=${item.folderId} file=${item.fileId} pos=${item.position}"
-                            )
-                            onPlay(item)
                         }
-                    )
+
+                        is HistoryEntry.Read -> {
+                            val item = entry.record
+                            ListItem(
+                                leadingContent = { Icon(Icons.Default.InsertDriveFile, null) },
+                                headlineContent = {
+                                    Text(
+                                        item.fileName.ifEmpty { item.fileId.take(8) },
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                },
+                                supportingContent = {
+                                    Text(
+                                        listOfNotNull(
+                                            item.folderName.takeIf { it.isNotEmpty() },
+                                            "page ${item.page} / ${item.totalPages}",
+                                            formatUtcLocal(item.updatedAt)
+                                        ).joinToString(" · "),
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                },
+                                modifier = Modifier.clickable {
+                                    Logger.i(
+                                        "History",
+                                        "read folder=${item.folderId} file=${item.fileId} page=${item.page}"
+                                    )
+                                    onRead(item)
+                                }
+                            )
+                        }
+                    }
                     HorizontalDivider()
                 }
             }

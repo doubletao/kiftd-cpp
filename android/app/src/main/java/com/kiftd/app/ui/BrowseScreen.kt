@@ -224,7 +224,7 @@ private val VIDEO_EXTS = setOf(
     "rmvb", "wmv", "mpg", "mpeg", "3gp", "rm", "f4v"
 )
 
-private fun fileExt(name: String): String = name.substringAfterLast('.', "").lowercase()
+internal fun fileExt(name: String): String = name.substringAfterLast('.', "").lowercase()
 
 /** Episode list + folder skip settings for playback opened outside the folder view. */
 private data class FolderPlay(
@@ -373,6 +373,24 @@ fun BrowseScreen(api: ApiClient, onLogout: () -> Unit) {
             .sortedWith { a, b -> naturalCompare(a.name, b.name) }
             .map { Episode(FileItem(it.fileId, it.name, it.size), it.path) }
         return if (eps.isNotEmpty()) FolderPlay(eps, skipIntro, skipOutro) else null
+    }
+
+    // Chapter list for a PDF opened outside the folder view (history entry):
+    // this folder's PDFs in server order, or just the file itself when the
+    // server is unreachable.
+    suspend fun loadFolderPdfs(folderId: String, fallback: FileItem): List<FileItem> {
+        val pdfs = runCatching {
+            var page = 1
+            val all = mutableListOf<FileItem>()
+            while (true) {
+                val resp = api.folders(folderId, page)
+                all += resp.files
+                if (resp.files.isEmpty() || all.size >= resp.pagination.totalFiles) break
+                page++
+            }
+            all.filter { fileExt(it.name) == "pdf" }
+        }.getOrNull() ?: return listOf(fallback)
+        return if (pdfs.any { it.id == fallback.id }) pdfs else listOf(fallback)
     }
 
     // Push local progress records to the server (no-op when offline: the dirty
@@ -1274,6 +1292,7 @@ fun BrowseScreen(api: ApiClient, onLogout: () -> Unit) {
     if (showHistory) {
         HistoryScreen(
             progressStore = app.progressStore,
+            readStore = app.readStore,
             onBack = { showHistory = false },
             onPlay = { item ->
                 showHistory = false
@@ -1299,6 +1318,17 @@ fun BrowseScreen(api: ApiClient, onLogout: () -> Unit) {
                             }
                         }
                     }
+                }
+            },
+            onRead = { item ->
+                showHistory = false
+                scope.launch {
+                    Logger.i("History", "read file=${item.fileId} page=${item.page}")
+                    val fallback = FileItem(id = item.fileId, name = item.fileName, size = 0)
+                    readingFolderId = item.folderId
+                    readingFolderName = item.folderName
+                    readingChapters = loadFolderPdfs(item.folderId, fallback)
+                    readingFile = fallback
                 }
             }
         )
