@@ -16,6 +16,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.kiftd.app.data.ApiClient
 import com.kiftd.app.data.ProgressStore
+import com.kiftd.app.data.ReadProgressStore
 import com.kiftd.app.data.SessionStore
 import com.kiftd.app.ui.BrowseScreen
 import com.kiftd.app.ui.LoginScreen
@@ -32,7 +33,8 @@ sealed interface SessionState {
 class MainViewModel(
     private val api: ApiClient,
     private val session: SessionStore,
-    private val progressStore: ProgressStore
+    private val progressStore: ProgressStore,
+    private val readStore: ReadProgressStore
 ) : ViewModel() {
     var state by mutableStateOf<SessionState>(SessionState.Checking)
         private set
@@ -79,6 +81,11 @@ class MainViewModel(
             } catch (e: Exception) {
                 Logger.e("Sync", "play progress sync failed", e)
             }
+            try {
+                readStore.syncWithServer(api)
+            } catch (e: Exception) {
+                Logger.e("Sync", "read progress sync failed", e)
+            }
         }
     }
 
@@ -100,7 +107,7 @@ class MainActivity : ComponentActivity() {
         val factory = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>): T =
-                MainViewModel(app.api, app.session, app.progressStore) as T
+                MainViewModel(app.api, app.session, app.progressStore, app.readStore) as T
         }
         val vm = ViewModelProvider(this, factory)[MainViewModel::class.java]
         mainVm = vm

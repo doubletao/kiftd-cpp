@@ -300,6 +300,12 @@ fun BrowseScreen(api: ApiClient, onLogout: () -> Unit) {
     // Video episodes of the opened folder, in server (natural-sorted) order; null
     // for single-episode playback (offline/history-local records).
     var playingPlaylist by remember { mutableStateOf<List<Episode>?>(null) }
+    // PDF reader context: file + folder captured at open time, chapters = all
+    // PDFs of the opened folder in listing order (web chapter semantics).
+    var readingFile by remember { mutableStateOf<FileItem?>(null) }
+    var readingFolderId by remember { mutableStateOf("") }
+    var readingFolderName by remember { mutableStateOf("") }
+    var readingChapters by remember { mutableStateOf<List<FileItem>>(emptyList()) }
     var showHistory by remember { mutableStateOf(false) }
     var showOffline by remember { mutableStateOf(false) }
     var showTasks by remember { mutableStateOf(false) }
@@ -318,6 +324,7 @@ fun BrowseScreen(api: ApiClient, onLogout: () -> Unit) {
 
     val progressMap by app.downloader.progress.collectAsState()
     val cachedIds by app.downloader.cachedIds.collectAsState()
+    val pdfDoneIds by app.pdfCache.doneIds.collectAsState()
 
     val notifLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -376,6 +383,8 @@ fun BrowseScreen(api: ApiClient, onLogout: () -> Unit) {
             if (delayMs > 0) delay(delayMs)
             runCatching { app.progressStore.syncWithServer(api) }
                 .onFailure { Logger.i("Sync", "push failed: ${it.message}") }
+            runCatching { app.readStore.syncWithServer(api) }
+                .onFailure { Logger.i("Sync", "read push failed: ${it.message}") }
         }
     }
 
@@ -491,11 +500,12 @@ fun BrowseScreen(api: ApiClient, onLogout: () -> Unit) {
         }
     }
 
-    // Keep the server current while a video plays: local saves run every 15s,
-    // push them every 30s so other devices see progress without waiting for
-    // the next app launch.
-    LaunchedEffect(playingFile) {
-        if (playingFile == null) return@LaunchedEffect
+    // Keep the server current while a video plays or a PDF is read: local saves
+    // run every 15s, push them every 30s so other devices see progress without
+    // waiting for the next app launch.
+    val activelyUsing = playingFile != null || readingFile != null
+    LaunchedEffect(activelyUsing) {
+        if (!activelyUsing) return@LaunchedEffect
         while (true) {
             delay(30_000)
             pushProgress()
@@ -503,7 +513,8 @@ fun BrowseScreen(api: ApiClient, onLogout: () -> Unit) {
     }
 
     BackHandler(
-        enabled = playingFile == null && !showHistory && !showOffline && !showTasks && !showShares
+        enabled = playingFile == null && readingFile == null &&
+            !showHistory && !showOffline && !showTasks && !showShares
     ) {
         when {
             selectMode -> {
@@ -641,7 +652,21 @@ fun BrowseScreen(api: ApiClient, onLogout: () -> Unit) {
                                 fileExt(it.name) in VIDEO_EXTS || fileExt(it.name) == "pdf"
                             }
                             val skipped = chosen.size - cacheable.size
-                            downloadFiles(cacheable, OfflineFileEntity.TARGET_CACHE)
+                            val pdfs = cacheable.filter { fileExt(it.name) == "pdf" }
+                            val videos = cacheable.filter { fileExt(it.name) in VIDEO_EXTS }
+                            if (videos.isNotEmpty()) {
+                                downloadFiles(videos, OfflineFileEntity.TARGET_CACHE)
+                            }
+                            // PDFs cache as page images for the reader (see single-
+                            // file menu), not as the raw file.
+                            pdfs.forEach {
+                                app.pdfCache.cacheAll(it.id, state.current.id, it.name)
+                            }
+                            if (pdfs.isNotEmpty()) {
+                                scope.launch {
+                                    snackbar.showSnackbar("Caching ${pdfs.size} PDF(s)…")
+                                }
+                            }
                             if (skipped > 0) {
                                 scope.launch {
                                     snackbar.showSnackbar("$skipped file(s) not cacheable, skipped")
@@ -861,7 +886,7 @@ fun BrowseScreen(api: ApiClient, onLogout: () -> Unit) {
                                             modifier = Modifier.padding(end = 8.dp)
                                         )
 
-                                        cached && isVideo -> Icon(
+                                        (isVideo && cached) || (isPdf && file.id in pdfDoneIds) -> Icon(
                                             Icons.Default.CheckCircle,
                                             "Cached",
                                             tint = CACHED_GREEN
@@ -891,6 +916,14 @@ fun BrowseScreen(api: ApiClient, onLogout: () -> Unit) {
                                             playingSkipOutro = state.skipOutro
                                             playingPlaylist = buildPlaylist()
                                             playingFile = file
+                                        }
+
+                                        "pdf" -> {
+                                            readingFolderId = state.current.id
+                                            readingFolderName = state.current.name
+                                            readingChapters =
+                                                state.files.filter { f -> fileExt(f.name) == "pdf" }
+                                            readingFile = file
                                         }
 
                                         else -> expandedMenuId = file.id
@@ -938,7 +971,20 @@ fun BrowseScreen(api: ApiClient, onLogout: () -> Unit) {
                                     },
                                     onClick = {
                                         expandedMenuId = null
-                                        downloadFiles(listOf(file), OfflineFileEntity.TARGET_CACHE)
+                                        if (isPdf) {
+                                            // PDFs cache as page images for the
+                                            // reader, not as the raw file.
+                                            app.pdfCache.cacheAll(
+                                                file.id, state.current.id, file.name
+                                            )
+                                            scope.launch {
+                                                snackbar.showSnackbar("Caching PDF pages…")
+                                            }
+                                        } else {
+                                            downloadFiles(
+                                                listOf(file), OfflineFileEntity.TARGET_CACHE
+                                            )
+                                        }
                                     }
                                 )
                             }
@@ -1202,6 +1248,24 @@ fun BrowseScreen(api: ApiClient, onLogout: () -> Unit) {
                 playingPlaylist = null
                 // The player's final save lands in Room right after disposal;
                 // give it a beat, then push so the server sees the exit state.
+                pushProgress(delayMs = 1_000)
+            }
+        )
+    }
+
+    readingFile?.let { file ->
+        PdfScreen(
+            file = file,
+            folderId = readingFolderId,
+            folderName = readingFolderName,
+            chapters = readingChapters,
+            api = api,
+            readStore = app.readStore,
+            cache = app.pdfCache,
+            onClose = {
+                readingFile = null
+                // Same pattern as the player: final save lands right after
+                // disposal, then push so the server sees the exit state.
                 pushProgress(delayMs = 1_000)
             }
         )

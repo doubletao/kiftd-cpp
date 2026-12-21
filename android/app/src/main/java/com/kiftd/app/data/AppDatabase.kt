@@ -123,7 +123,11 @@ data class PdfCacheEntity(
     val folderId: String,
     val name: String,
     val totalPages: Int,
-    val status: Int
+    val status: Int,
+    // Page geometry from /pages, kept so the reader can open offline with
+    // correct aspect ratios before any page image is downloaded.
+    val width: Int = 1400,
+    val heights: String = ""
 ) {
     companion object {
         const val ST_CACHING = 0
@@ -184,7 +188,8 @@ abstract class AppDatabase : RoomDatabase() {
                     "CREATE TABLE IF NOT EXISTS `pdf_cache` (" +
                         "`fileId` TEXT NOT NULL, `folderId` TEXT NOT NULL, " +
                         "`name` TEXT NOT NULL, `totalPages` INTEGER NOT NULL, " +
-                        "`status` INTEGER NOT NULL, PRIMARY KEY(`fileId`))"
+                        "`status` INTEGER NOT NULL, `width` INTEGER NOT NULL, " +
+                        "`heights` TEXT NOT NULL, PRIMARY KEY(`fileId`))"
                 )
             }
         }

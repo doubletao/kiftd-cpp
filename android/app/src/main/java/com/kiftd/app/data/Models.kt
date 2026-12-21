@@ -127,6 +127,16 @@ fun ReadHistoryItem.toEntity(dirty: Boolean = false) = ReadProgressEntity(
     dirty = dirty
 )
 
+fun PdfCacheEntity.toMeta(): PdfPagesMeta {
+    val h = heights.split(",").mapNotNull { it.toIntOrNull() }
+    return PdfPagesMeta(
+        pages = totalPages,
+        width = width,
+        height = h.firstOrNull() ?: 0,
+        heights = h
+    )
+}
+
 @Serializable
 data class CreateShareResponse(
     val id: String,
