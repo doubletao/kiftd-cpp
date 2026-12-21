@@ -36,6 +36,26 @@ nlohmann::json build_play_history_json(Database& db) {
     return arr;
 }
 
+// Full read-history list as JSON (shared by GET and sync responses)
+nlohmann::json build_read_history_json(Database& db) {
+    std::vector<std::pair<std::string, std::string>> names;
+    auto records = db.get_read_history_with_names(names);
+    nlohmann::json arr = nlohmann::json::array();
+    for (size_t i = 0; i < records.size(); ++i) {
+        auto& r = records[i];
+        nlohmann::json j;
+        j["folder_id"] = r.folder_id;
+        j["folder_name"] = names[i].first;
+        j["file_id"] = r.file_id;
+        j["file_name"] = names[i].second;
+        j["page"] = r.page;
+        j["total_pages"] = r.total_pages;
+        j["updated_at"] = r.updated_at;
+        arr.push_back(j);
+    }
+    return arr;
+}
+
 // Accepts UTC timestamps in "YYYY-MM-DD HH:MM:SS" (lexicographic order == time order)
 bool valid_timestamp(const std::string& s) {
     if (s.size() != 19) return false;
@@ -160,23 +180,7 @@ void register_play_history_routes(crow::SimpleApp& app, Database& db, const Conf
     ([&db, &secret_key](const crow::request& req) {
         std::string user = get_user(req, secret_key);
         if (user.empty()) return crow::response(401, R"({"error":"not logged in"})");
-
-        std::vector<std::pair<std::string, std::string>> names;
-        auto records = db.get_read_history_with_names(names);
-        nlohmann::json arr = nlohmann::json::array();
-        for (size_t i = 0; i < records.size(); ++i) {
-            auto& r = records[i];
-            nlohmann::json j;
-            j["folder_id"] = r.folder_id;
-            j["folder_name"] = names[i].first;
-            j["file_id"] = r.file_id;
-            j["file_name"] = names[i].second;
-            j["page"] = r.page;
-            j["total_pages"] = r.total_pages;
-            j["updated_at"] = r.updated_at;
-            arr.push_back(j);
-        }
-        return crow::response(200, arr.dump());
+        return crow::response(200, build_read_history_json(db).dump());
     });
 
     // PUT /api/read-history
@@ -205,6 +209,45 @@ void register_play_history_routes(crow::SimpleApp& app, Database& db, const Conf
         }
 
         return crow::response(200, R"({"ok":true})");
+    });
+
+    // POST /api/read-history/sync - batch reading-progress sync for mobile clients.
+    // Body: { "records": [{folder_id, file_id, page, total_pages, updated_at}, ...] }
+    // LWW semantics (incoming updated_at must be newer to win); the response is
+    // the full server-side list so the client can pull in one round trip.
+    CROW_ROUTE(app, "/api/read-history/sync")
+        .methods("POST"_method)
+    ([&db, &secret_key](const crow::request& req) {
+        std::string user = get_user(req, secret_key);
+        if (user.empty()) return crow::response(401, R"({"error":"not logged in"})");
+
+        auto body = nlohmann::json::parse(req.body, nullptr, false);
+        if (body.is_discarded() || !body.contains("records") || !body["records"].is_array()) {
+            return crow::response(400, R"({"error":"missing records"})");
+        }
+
+        for (size_t i = 0; i < body["records"].size(); ++i) {
+            auto& r = body["records"][i];
+            if (!r.is_object() || !r.contains("folder_id") || !r.contains("file_id")
+                || !r.contains("page") || !r.contains("total_pages") || !r.contains("updated_at")
+                || !r["folder_id"].is_string() || !r["file_id"].is_string()
+                || !r["page"].is_number() || !r["total_pages"].is_number()
+                || !r["updated_at"].is_string()) {
+                return crow::response(400, R"({"error":"bad record"})");
+            }
+            std::string updated_at = r["updated_at"].get<std::string>();
+            if (!valid_timestamp(updated_at)) {
+                return crow::response(400, R"({"error":"updated_at must be UTC YYYY-MM-DD HH:MM:SS"})");
+            }
+            int page = r["page"].get<int>();
+            int total_pages = r["total_pages"].get<int>();
+            if (page < 1) page = 1;
+            if (total_pages < 0) total_pages = 0;
+            db.upsert_read_history_lww(r["folder_id"].get<std::string>(), r["file_id"].get<std::string>(),
+                                       page, total_pages, updated_at);
+        }
+
+        return crow::response(200, build_read_history_json(db).dump());
     });
 
     // DELETE /api/read-history/<string>

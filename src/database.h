@@ -129,6 +129,10 @@ public:
     // Read History (PDF)
     bool init_read_history_schema();
     bool upsert_read_history(const std::string& folder_id, const std::string& file_id, int page, int total_pages);
+    // LWW sync upsert: update only when the incoming updated_at (UTC, "YYYY-MM-DD HH:MM:SS")
+    // is strictly greater than the stored one.
+    bool upsert_read_history_lww(const std::string& folder_id, const std::string& file_id, int page, int total_pages,
+                                 const std::string& updated_at);
     std::vector<ReadHistoryRecord> get_all_read_history();
     std::vector<ReadHistoryRecord> get_read_history_with_names(std::vector<std::pair<std::string, std::string>>& names);
     bool delete_read_history(const std::string& folder_id);

@@ -870,6 +870,26 @@ bool Database::upsert_read_history(const std::string& folder_id, const std::stri
     return ok;
 }
 
+bool Database::upsert_read_history_lww(const std::string& folder_id, const std::string& file_id, int page, int total_pages,
+                                       const std::string& updated_at) {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    auto stmt = prepare(
+        "INSERT INTO read_history (folder_id, file_id, page, total_pages, updated_at) "
+        "VALUES (?, ?, ?, ?, ?) "
+        "ON CONFLICT(folder_id) DO UPDATE SET file_id = excluded.file_id, "
+        "page = excluded.page, total_pages = excluded.total_pages, updated_at = excluded.updated_at "
+        "WHERE excluded.updated_at > read_history.updated_at");
+    if (!stmt) return false;
+    sqlite3_bind_text(stmt, 1, folder_id.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 2, file_id.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_int(stmt, 3, page);
+    sqlite3_bind_int(stmt, 4, total_pages);
+    sqlite3_bind_text(stmt, 5, updated_at.c_str(), -1, SQLITE_TRANSIENT);
+    bool ok = sqlite3_step(stmt) == SQLITE_DONE;
+    sqlite3_finalize(stmt);
+    return ok;
+}
+
 std::vector<ReadHistoryRecord> Database::get_all_read_history() {
     std::lock_guard<std::recursive_mutex> lock(mutex_);
     std::vector<ReadHistoryRecord> result;
