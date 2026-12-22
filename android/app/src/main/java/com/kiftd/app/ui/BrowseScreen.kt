@@ -660,21 +660,21 @@ fun BrowseScreen(api: ApiClient, onLogout: () -> Unit) {
                                 }
                             )
                             DropdownMenuItem(
-                                text = { Text("Exit") },
+                                text = { Text("Logout") },
                                 leadingIcon = {
-                                    Icon(Icons.AutoMirrored.Filled.ExitToApp, null)
+                                    Icon(Icons.AutoMirrored.Filled.Logout, null)
                                 },
                                 onClick = {
                                     topMenu = false
-                                    (context as? Activity)?.finish()
+                                    onLogout()
                                 }
                             )
                         }
                         IconButton(onClick = { vm.refresh() }) {
                             Icon(Icons.Default.Refresh, contentDescription = "Refresh")
                         }
-                        IconButton(onClick = { onLogout() }) {
-                            Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = "Logout")
+                        IconButton(onClick = { (context as? Activity)?.finish() }) {
+                            Icon(Icons.AutoMirrored.Filled.ExitToApp, contentDescription = "Exit")
                         }
                     }
                 }
