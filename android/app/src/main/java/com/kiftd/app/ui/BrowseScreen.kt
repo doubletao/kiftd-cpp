@@ -1316,6 +1316,7 @@ fun BrowseScreen(api: ApiClient, onLogout: () -> Unit) {
 
     if (showHistory) {
         HistoryScreen(
+            api = api,
             progressStore = app.progressStore,
             readStore = app.readStore,
             onBack = { showHistory = false },

@@ -35,6 +35,8 @@ class ProgressStore(private val db: AppDatabase) {
 
     suspend fun getAllSorted(): List<PlayProgressEntity> = dao.getAllSorted()
 
+    suspend fun delete(folderId: String) = dao.delete(folderId)
+
     /**
      * Two-way sync with the server: push local dirty records (LWW on the server),
      * then merge the full server list back. Each pushed record's dirty flag is

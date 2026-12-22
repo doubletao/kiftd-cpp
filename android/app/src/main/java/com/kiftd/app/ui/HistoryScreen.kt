@@ -9,26 +9,36 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.InsertDriveFile
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Movie
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
+import com.kiftd.app.data.ApiClient
 import com.kiftd.app.data.PlayProgressEntity
 import com.kiftd.app.data.ProgressStore
 import com.kiftd.app.data.ReadProgressEntity
@@ -38,6 +48,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
+import kotlinx.coroutines.launch
 
 internal fun formatTime(totalSeconds: Double): String {
     val s = totalSeconds.toLong().coerceAtLeast(0)
@@ -77,6 +88,7 @@ private sealed interface HistoryEntry {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HistoryScreen(
+    api: ApiClient,
     progressStore: ProgressStore,
     readStore: ReadProgressStore,
     onBack: () -> Unit,
@@ -84,6 +96,10 @@ fun HistoryScreen(
     onRead: (ReadProgressEntity) -> Unit
 ) {
     var entries by remember { mutableStateOf<List<HistoryEntry>?>(null) }
+    var menuEntry by remember { mutableStateOf<HistoryEntry?>(null) }
+    var deleteTarget by remember { mutableStateOf<HistoryEntry?>(null) }
+    val snackbar = remember { SnackbarHostState() }
+    val scope = rememberCoroutineScope()
 
     LaunchedEffect(Unit) {
         Logger.i("History", "loading play + read history")
@@ -93,9 +109,74 @@ fun HistoryScreen(
         entries = (videos + reads).sortedByDescending { it.updatedAt }
     }
 
+    // Online-only delete: the server record must go first, otherwise the next
+    // sync would merge it back; offline therefore fails with a snackbar.
+    fun performDelete(target: HistoryEntry) {
+        scope.launch {
+            try {
+                when (target) {
+                    is HistoryEntry.Video -> {
+                        api.deletePlayHistory(target.record.folderId)
+                        progressStore.delete(target.record.folderId)
+                    }
+
+                    is HistoryEntry.Read -> {
+                        api.deleteReadHistory(target.record.folderId)
+                        readStore.delete(target.record.folderId)
+                    }
+                }
+                entries = entries?.filterNot { it === target }
+                Logger.i("History", "deleted record updated=${target.updatedAt}")
+            } catch (e: Exception) {
+                Logger.e("History", "delete failed", e)
+                snackbar.showSnackbar("Delete failed (online required): ${e.message}")
+            }
+        }
+    }
+
+    @Composable
+    fun recordMenu(entry: HistoryEntry) {
+        Box {
+            IconButton(onClick = { menuEntry = entry }) {
+                Icon(Icons.Default.MoreVert, "Record menu")
+            }
+            DropdownMenu(
+                expanded = menuEntry === entry,
+                onDismissRequest = { menuEntry = null }
+            ) {
+                DropdownMenuItem(
+                    text = { Text("Delete") },
+                    leadingIcon = { Icon(Icons.Default.Delete, null) },
+                    onClick = {
+                        menuEntry = null
+                        deleteTarget = entry
+                    }
+                )
+            }
+        }
+    }
+
     BackHandler { onBack() }
 
+    deleteTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { deleteTarget = null },
+            title = { Text("Delete record") },
+            text = { Text("Delete this history record?") },
+            confirmButton = {
+                TextButton(onClick = {
+                    deleteTarget = null
+                    performDelete(target)
+                }) { Text("Delete") }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteTarget = null }) { Text("Cancel") }
+            }
+        )
+    }
+
     Scaffold(
+        snackbarHost = { SnackbarHost(snackbar) },
         topBar = {
             TopAppBar(
                 title = { Text("History") },
@@ -144,6 +225,7 @@ fun HistoryScreen(
                                         overflow = TextOverflow.Ellipsis
                                     )
                                 },
+                                trailingContent = { recordMenu(entry) },
                                 modifier = Modifier.clickable {
                                     Logger.i(
                                         "History",
@@ -176,6 +258,7 @@ fun HistoryScreen(
                                         overflow = TextOverflow.Ellipsis
                                     )
                                 },
+                                trailingContent = { recordMenu(entry) },
                                 modifier = Modifier.clickable {
                                     Logger.i(
                                         "History",

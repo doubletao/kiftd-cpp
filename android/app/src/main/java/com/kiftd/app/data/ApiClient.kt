@@ -220,6 +220,11 @@ class ApiClient(private val session: SessionStore) {
         return json.decodeFromString(ListSerializer(ReadHistoryItem.serializer()), text)
     }
 
+    suspend fun deletePlayHistory(folderId: String) {
+        val (code, text) = call("DELETE", "/api/play-history/$folderId")
+        if (code != 200) throw ApiException(errorOf(text, code))
+    }
+
     suspend fun deleteReadHistory(folderId: String) {
         val (code, text) = call("DELETE", "/api/read-history/$folderId")
         if (code != 200) throw ApiException(errorOf(text, code))
