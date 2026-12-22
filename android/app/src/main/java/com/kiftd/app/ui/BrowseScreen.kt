@@ -2,7 +2,9 @@ package com.kiftd.app.ui
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.app.Activity
 import android.os.Build
+import android.os.SystemClock
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -21,6 +23,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ExitToApp
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.CheckCircle
@@ -321,6 +324,8 @@ fun BrowseScreen(api: ApiClient, onLogout: () -> Unit) {
     var transcodeFile by remember { mutableStateOf<FileItem?>(null) }
     var transcodePresets by remember { mutableStateOf<Map<String, TranscodePreset>?>(null) }
     var transcodeStatuses by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    // Timestamp of the last back press at the folder root (double-press exits).
+    var lastBackPressed by remember { mutableStateOf(0L) }
 
     val progressMap by app.downloader.progress.collectAsState()
     val cachedIds by app.downloader.cachedIds.collectAsState()
@@ -546,6 +551,16 @@ fun BrowseScreen(api: ApiClient, onLogout: () -> Unit) {
             clearTranscodeRequest != null -> clearTranscodeRequest = null
             transcodeFile != null -> transcodeFile = null
             state.canGoBack -> vm.goBack()
+            else -> {
+                // At the folder root: double-press back exits the app.
+                val now = SystemClock.elapsedRealtime()
+                if (now - lastBackPressed < 2_000) {
+                    (context as? Activity)?.finish()
+                } else {
+                    lastBackPressed = now
+                    scope.launch { snackbar.showSnackbar("Press back again to exit") }
+                }
+            }
         }
     }
 
@@ -642,6 +657,16 @@ fun BrowseScreen(api: ApiClient, onLogout: () -> Unit) {
                                 onClick = {
                                     topMenu = false
                                     showShares = true
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Exit") },
+                                leadingIcon = {
+                                    Icon(Icons.AutoMirrored.Filled.ExitToApp, null)
+                                },
+                                onClick = {
+                                    topMenu = false
+                                    (context as? Activity)?.finish()
                                 }
                             )
                         }
