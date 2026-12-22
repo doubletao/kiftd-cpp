@@ -125,6 +125,7 @@ public:
                                  const std::string& updated_at);
     bool delete_play_history(const std::string& folder_id);
     bool delete_all_play_history_in_folder(const std::string& folder_id);
+    bool delete_play_history_by_file(const std::string& file_id);
 
     // Read History (PDF)
     bool init_read_history_schema();

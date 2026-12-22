@@ -795,6 +795,7 @@ void register_file_routes(crow::SimpleApp& app, Database& db, FileStore& store, 
             return crow::response(500, R"({"error":"delete failed"})");
         }
         db.delete_read_history_by_file(file_id);
+        db.delete_play_history_by_file(file_id);
         store.remove(disk_name);
         std::error_code ec;
         fs::remove_all(render_cache_dir(cfg, file_id), ec);

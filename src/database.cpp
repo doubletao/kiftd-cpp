@@ -837,6 +837,16 @@ bool Database::delete_all_play_history_in_folder(const std::string& folder_id) {
     return true;
 }
 
+bool Database::delete_play_history_by_file(const std::string& file_id) {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    auto stmt = prepare("DELETE FROM play_history WHERE file_id = ?");
+    if (!stmt) return false;
+    sqlite3_bind_text(stmt, 1, file_id.c_str(), -1, SQLITE_TRANSIENT);
+    bool ok = sqlite3_step(stmt) == SQLITE_DONE;
+    sqlite3_finalize(stmt);
+    return ok;
+}
+
 // --- Read History (PDF) ---
 
 bool Database::init_read_history_schema() {
