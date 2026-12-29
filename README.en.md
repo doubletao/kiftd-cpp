@@ -2,7 +2,7 @@
 
 **Lightweight Personal File Server · Optimized for Online Playback**
 
-A lightweight file server built with C++17 and SQLite, inspired by [kiftd](https://github.com/KOHGYLW/kiftd). Extends the original file server with deep online video playback optimizations — ideal for personal NAS, home media libraries, and small-scale file sharing.
+A lightweight file server built with C++17 and SQLite, inspired by [kiftd](https://github.com/KOHGYLW/kiftd). Extends the original file server with deep online video playback optimizations — ideal for personal NAS, home media libraries, and small-scale file sharing. Ships with a companion [Android app](#android-app).
 
 > 📖 [中文](README.md)
 
@@ -51,6 +51,30 @@ kiftd is an excellent file server, but its online playback capabilities are basi
 - Play history — auto-record progress, auto-play next episode, skip intro/outro
 - File sharing — generate public download links, no login required to download
 - Security — double SHA256 password hashing, login failure lockout, cookie sessions
+- Android app — watch videos, read PDFs, cache offline on your phone, progress synced with the web (see below)
+
+## Android App
+
+A companion Android app (Kotlin + Jetpack Compose) sharing the same server as the web UI, with automatic progress sync.
+
+- **File management** — browse folders, move, delete
+- **Video playback** — resume playback, playlist, previous/next episode, skip intro/outro; cached videos play from local disk first
+- **PDF reader** — server-rendered page images, chapter navigation, reading progress; cached pages readable offline
+- **Offline cache** — full-file video cache (HTTP Range resume) + PDF page-image cache; foreground service keeps downloads alive, automatic retry on network drops, failure notifications, managed from a single offline list
+- **Progress sync** — play/read progress stored locally and two-way synced with the server, so phone and web stay in step
+- **More** — share management, transcode tasks, save videos to the public Downloads folder
+
+### Building the App
+
+```bash
+# Requires JDK 17+
+gradle -p android assembleDebug
+# APK output: android/app/build/outputs/apk/debug/
+```
+
+Pushing changes under `android/**` automatically triggers the GitHub Actions workflow `android`; download the `kiftd-debug-apk` artifact from that run.
+
+Requires Android 8.0 (API 26) or newer.
 
 ## Screenshots
 
@@ -153,6 +177,8 @@ Key settings in `data/config.json`:
 **Backend:** C++17 / Crow / SQLite3 / Asio / nlohmann-json
 
 **Frontend:** Vue 3 / TypeScript / Vite / Vue Router / Pinia / Axios
+
+**Android:** Kotlin / Jetpack Compose / Media3 (ExoPlayer) / Room / OkHttp
 
 ## API Overview
 

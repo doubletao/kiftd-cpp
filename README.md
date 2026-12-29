@@ -2,7 +2,7 @@
 
 **个人轻量网盘 · 在线播放优化**
 
-基于 C++17 + SQLite 的轻量文件服务器，灵感来自 [kiftd](https://github.com/KOHGYLW/kiftd)。在原版网盘功能基础上，大幅优化了在线视频播放体验，更适合个人小型网盘、家庭影音库等场景。
+基于 C++17 + SQLite 的轻量文件服务器，灵感来自 [kiftd](https://github.com/KOHGYLW/kiftd)。在原版网盘功能基础上，大幅优化了在线视频播放体验，更适合个人小型网盘、家庭影音库等场景，并提供配套的 [Android 客户端](#android-客户端)。
 
 > 📖 [English](README.en.md)
 
@@ -51,6 +51,30 @@ kiftd 是优秀的网盘工具，但在线播放功能较为基础。kiftd-cpp �
 - 播放历史 — 自动记录进度，自动播放下一集，跳过片头片尾
 - 文件分享 — 生成公开下载链接，无需登录即可下载
 - 安全机制 — 双重 SHA256 密码哈希，登录失败锁定，Cookie Session
+- Android 客户端 — 手机上看剧、读 PDF、离线缓存，进度与网页端同步（见下文）
+
+## Android 客户端
+
+配套的 Android App（Kotlin + Jetpack Compose），与网页端共用同一服务端，进度自动同步。
+
+- **文件管理** — 浏览文件夹、移动、删除
+- **视频播放** — 断点续播、播放列表、上一集/下一集、跳过片头片尾，已缓存视频优先本地播放
+- **PDF 阅读** — 服务端渲染页图、章节切换、阅读进度记忆，已缓存页图离线可读
+- **离线缓存** — 视频整文件缓存（HTTP Range 断点续传）+ PDF 页图缓存；前台服务保活、断网自动重试、失败通知，离线列表统一管理
+- **进度同步** — 播放/阅读进度本地保存，与服务端双向同步，手机与网页端进度一致
+- **其他** — 分享管理、转码任务、视频另存到系统下载目录
+
+### 构建 App
+
+```bash
+# 需要 JDK 17+
+gradle -p android assembleDebug
+# APK 输出到 android/app/build/outputs/apk/debug/
+```
+
+推送 `android/**` 的变更会自动触发 GitHub Actions 构建（工作流 `android`），可在该次运行的 Artifacts 中下载 `kiftd-debug-apk`。
+
+要求 Android 8.0（API 26）及以上。
 
 ## 截图
 
@@ -151,6 +175,8 @@ package.bat         # 编译 + 打包 zip 发行包
 **后端：** C++17 / Crow / SQLite3 / Asio / nlohmann-json
 
 **前端：** Vue 3 / TypeScript / Vite / Vue Router / Pinia / Axios
+
+**Android：** Kotlin / Jetpack Compose / Media3 (ExoPlayer) / Room / OkHttp
 
 ## API 概览
 
