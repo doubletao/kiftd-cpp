@@ -32,6 +32,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DownloadForOffline
 import androidx.compose.material.icons.filled.DriveFileMove
+import androidx.compose.material.icons.filled.Error
 import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.History
@@ -330,6 +331,8 @@ fun BrowseScreen(api: ApiClient, onLogout: () -> Unit) {
     val progressMap by app.downloader.progress.collectAsState()
     val cachedIds by app.downloader.cachedIds.collectAsState()
     val pdfDoneIds by app.pdfCache.doneIds.collectAsState()
+    val pdfFailedIds by app.pdfCache.failedIds.collectAsState()
+    val pdfProgressMap by app.pdfCache.progress.collectAsState()
 
     val notifLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -428,6 +431,22 @@ fun BrowseScreen(api: ApiClient, onLogout: () -> Unit) {
             selectMode = false
             selectedIds = emptySet()
             snackbar.showSnackbar("Queued ${files.size} file(s)")
+        }
+    }
+
+    /** Start PDF page-image caching with foreground-service keep-alive. */
+    fun cachePdfs(files: List<FileItem>) {
+        if (files.isEmpty()) return
+        val folderId = state.current.id
+        files.forEach { app.pdfCache.cacheAll(it.id, folderId, it.name) }
+        // Long multi-page jobs die with the process otherwise; the service watches
+        // pdfCache.progress and keeps the app alive while caching.
+        DownloadService.start(context)
+        if (Build.VERSION.SDK_INT >= 33 &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
     }
 
@@ -702,9 +721,7 @@ fun BrowseScreen(api: ApiClient, onLogout: () -> Unit) {
                             }
                             // PDFs cache as page images for the reader (see single-
                             // file menu), not as the raw file.
-                            pdfs.forEach {
-                                app.pdfCache.cacheAll(it.id, state.current.id, it.name)
-                            }
+                            cachePdfs(pdfs)
                             if (pdfs.isNotEmpty()) {
                                 scope.launch {
                                     snackbar.showSnackbar("Caching ${pdfs.size} PDF(s)…")
@@ -882,6 +899,9 @@ fun BrowseScreen(api: ApiClient, onLogout: () -> Unit) {
                         val isPdf = fileExt(file.name) == "pdf"
                         val prog = progressMap[file.id]
                         val cached = file.id in cachedIds
+                        val pdfProg = if (isPdf) pdfProgressMap[file.id] else null
+                        val pdfFailed = isPdf && file.id in pdfFailedIds
+                        val pdfDone = isPdf && file.id in pdfDoneIds
                         ListItem(
                             headlineContent = {
                                 Text(file.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -893,12 +913,18 @@ fun BrowseScreen(api: ApiClient, onLogout: () -> Unit) {
                                         "Downloading ${formatSize(prog.received)}" +
                                             (if (prog.total > 0) " / ${formatSize(prog.total)}" else "")
 
+                                    pdfProg != null ->
+                                        if (pdfProg.total > 0) {
+                                            "Caching pages ${pdfProg.cached}/${pdfProg.total}"
+                                        } else "Caching pages…"
+
                                     else -> formatSize(file.size)
                                 }
                                 Text(
-                                    when (tc) {
-                                        "pending", "transcoding" -> "$base · transcoding…"
-                                        "done" -> "$base · transcoded"
+                                    when {
+                                        pdfFailed -> "$base · cache failed"
+                                        tc == "pending" || tc == "transcoding" -> "$base · transcoding…"
+                                        tc == "done" -> "$base · transcoded"
                                         else -> base
                                     }
                                 )
@@ -929,10 +955,24 @@ fun BrowseScreen(api: ApiClient, onLogout: () -> Unit) {
                                             modifier = Modifier.padding(end = 8.dp)
                                         )
 
-                                        (isVideo && cached) || (isPdf && file.id in pdfDoneIds) -> Icon(
+                                        pdfProg != null -> Text(
+                                            if (pdfProg.total > 0) {
+                                                "${pdfProg.cached}/${pdfProg.total}"
+                                            } else "…",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            modifier = Modifier.padding(end = 8.dp)
+                                        )
+
+                                        (isVideo && cached) || pdfDone -> Icon(
                                             Icons.Default.CheckCircle,
                                             "Cached",
                                             tint = CACHED_GREEN
+                                        )
+
+                                        pdfFailed -> Icon(
+                                            Icons.Default.Error,
+                                            "Cache failed",
+                                            tint = MaterialTheme.colorScheme.error
                                         )
                                     }
                                     if (!selectMode) {
@@ -1007,24 +1047,47 @@ fun BrowseScreen(api: ApiClient, onLogout: () -> Unit) {
                                 }
                             )
                             if (isVideo || isPdf) {
+                                val pdfCached = isPdf && file.id in pdfDoneIds
+                                val pdfCaching = isPdf && pdfProgressMap.containsKey(file.id)
                                 DropdownMenuItem(
-                                    text = { Text("Cache") },
-                                    leadingIcon = {
-                                        Icon(Icons.Default.DownloadForOffline, null)
+                                    text = {
+                                        Text(
+                                            when {
+                                                pdfCached -> "Remove cache"
+                                                pdfCaching -> "Caching…"
+                                                isPdf && file.id in pdfFailedIds -> "Retry cache"
+                                                else -> "Cache"
+                                            }
+                                        )
                                     },
+                                    leadingIcon = {
+                                        Icon(
+                                            when {
+                                                pdfCached -> Icons.Default.Delete
+                                                else -> Icons.Default.DownloadForOffline
+                                            },
+                                            null
+                                        )
+                                    },
+                                    enabled = !pdfCaching,
                                     onClick = {
                                         expandedMenuId = null
-                                        if (isPdf) {
-                                            // PDFs cache as page images for the
-                                            // reader, not as the raw file.
-                                            app.pdfCache.cacheAll(
-                                                file.id, state.current.id, file.name
-                                            )
-                                            scope.launch {
-                                                snackbar.showSnackbar("Caching PDF pages…")
+                                        when {
+                                            isPdf && pdfCached -> scope.launch {
+                                                app.pdfCache.deletePdfCache(file.id)
+                                                snackbar.showSnackbar("PDF cache removed")
                                             }
-                                        } else {
-                                            downloadFiles(
+
+                                            isPdf -> {
+                                                // PDFs cache as page images for the
+                                                // reader, not as the raw file.
+                                                cachePdfs(listOf(file))
+                                                scope.launch {
+                                                    snackbar.showSnackbar("Caching PDF pages…")
+                                                }
+                                            }
+
+                                            else -> downloadFiles(
                                                 listOf(file), OfflineFileEntity.TARGET_CACHE
                                             )
                                         }
@@ -1363,6 +1426,7 @@ fun BrowseScreen(api: ApiClient, onLogout: () -> Unit) {
     if (showOffline) {
         OfflineScreen(
             downloader = app.downloader,
+            pdfCache = app.pdfCache,
             onBack = { showOffline = false },
             onPlay = { item ->
                 showOffline = false
@@ -1375,6 +1439,17 @@ fun BrowseScreen(api: ApiClient, onLogout: () -> Unit) {
                     playingSkipOutro = play?.skipOutro ?: 0.0
                     playingPlaylist = play?.episodes
                     playingFile = FileItem(id = item.fileId, name = item.name, size = item.size)
+                }
+            },
+            onOpenPdf = { item ->
+                showOffline = false
+                scope.launch {
+                    Logger.i("Offline", "open pdf file=${item.fileId} folder=${item.folderId}")
+                    val fallback = FileItem(id = item.fileId, name = item.name, size = 0)
+                    readingFolderId = item.folderId
+                    readingFolderName = ""
+                    readingChapters = loadFolderPdfs(item.folderId, fallback)
+                    readingFile = fallback
                 }
             }
         )

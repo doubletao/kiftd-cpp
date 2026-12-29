@@ -144,6 +144,12 @@ interface PdfCacheDao {
     @Query("SELECT fileId FROM pdf_cache WHERE status = 1")
     suspend fun getDoneIds(): List<String>
 
+    @Query("SELECT fileId FROM pdf_cache WHERE status = 2")
+    suspend fun getFailedIds(): List<String>
+
+    @Query("SELECT * FROM pdf_cache WHERE status = 1 ORDER BY name")
+    suspend fun getDone(): List<PdfCacheEntity>
+
     @Upsert
     suspend fun upsert(record: PdfCacheEntity)
 

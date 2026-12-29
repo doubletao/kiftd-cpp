@@ -45,6 +45,7 @@ import androidx.compose.ui.unit.dp
 import coil.ImageLoader
 import coil.compose.AsyncImage
 import com.kiftd.app.data.ApiClient
+import com.kiftd.app.data.DownloadService
 import com.kiftd.app.data.FileItem
 import com.kiftd.app.data.PdfCacheManager
 import com.kiftd.app.data.PdfPagesMeta
@@ -229,7 +230,11 @@ fun PdfScreen(
                 )
 
                 meta != null -> IconButton(
-                    onClick = { cache.cacheAll(currentFile.id, folderId, currentFile.name) }
+                    onClick = {
+                        cache.cacheAll(currentFile.id, folderId, currentFile.name)
+                        // Keep the process alive for multi-minute page jobs.
+                        DownloadService.start(context)
+                    }
                 ) {
                     Icon(Icons.Default.DownloadForOffline, "Cache", tint = Color.White)
                 }

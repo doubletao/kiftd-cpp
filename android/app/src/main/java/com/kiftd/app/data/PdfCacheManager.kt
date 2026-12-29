@@ -12,6 +12,7 @@ import java.io.IOException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
@@ -44,8 +45,15 @@ class PdfCacheManager(
     private val _doneIds = MutableStateFlow<Set<String>>(emptySet())
     val doneIds: StateFlow<Set<String>> = _doneIds
 
+    /** fileIds whose last cache attempt failed (status = ST_FAILED). */
+    private val _failedIds = MutableStateFlow<Set<String>>(emptySet())
+    val failedIds: StateFlow<Set<String>> = _failedIds
+
     init {
-        scope.launch { _doneIds.value = dao.getDoneIds().toSet() }
+        scope.launch {
+            _doneIds.value = dao.getDoneIds().toSet()
+            _failedIds.value = dao.getFailedIds().toSet()
+        }
     }
 
     fun dirFor(fileId: String): File = File(context.filesDir, "pdf_cache/$fileId")
@@ -64,6 +72,21 @@ class PdfCacheManager(
     }
 
     suspend fun getCachedMeta(fileId: String): PdfCacheEntity? = dao.get(fileId)
+
+    /** All fully-cached PDFs (status = DONE), for the offline list. */
+    suspend fun getCompleted(): List<PdfCacheEntity> = dao.getDone()
+
+    /**
+     * Remove a PDF's page-image cache: DB row + filesDir/pdf_cache/<fileId>/.
+     * Also clears it from the in-memory done/failed sets so the UI updates.
+     */
+    suspend fun deletePdfCache(fileId: String) {
+        dao.delete(fileId)
+        runCatching { dirFor(fileId).deleteRecursively() }
+        _doneIds.value = _doneIds.value - fileId
+        _failedIds.value = _failedIds.value - fileId
+        Logger.i("PdfCache", "deleted cache file=$fileId")
+    }
 
     /** Persist page geometry so the reader can open offline before pages are cached. */
     suspend fun saveMeta(fileId: String, folderId: String, name: String, meta: PdfPagesMeta) {
@@ -89,18 +112,22 @@ class PdfCacheManager(
         _progress.value = _progress.value + (fileId to CacheProgress(name, 0, 0))
         scope.launch {
             mutex.withLock {
+                var status = PdfCacheEntity.ST_FAILED
+                var meta: PdfPagesMeta? = null
                 try {
                     // All pages already on disk (e.g. the process died before the
                     // status write): finish without touching the network.
                     val row = dao.get(fileId)
                     val onDisk = existingPages(fileId)
                     if (row != null && row.totalPages > 0 && onDisk.size >= row.totalPages) {
+                        status = PdfCacheEntity.ST_DONE
                         dao.setStatus(fileId, PdfCacheEntity.ST_DONE)
                         _doneIds.value = _doneIds.value + fileId
+                        _failedIds.value = _failedIds.value - fileId
                         Logger.i("PdfCache", "cache file=$fileId already complete (${onDisk.size})")
                         return@withLock
                     }
-                    val meta = api.pdfPages(fileId)
+                    meta = api.pdfPages(fileId)
                     saveMeta(fileId, folderId, name, meta)
                     dirFor(fileId).mkdirs()
                     var cached = existingPages(fileId).size
@@ -108,31 +135,63 @@ class PdfCacheManager(
                     var failed = false
                     for (n in 1..meta.pages) {
                         if (pagePathIfExists(fileId, n) != null) continue
-                        try {
-                            downloadPage(fileId, n)
-                        } catch (e: Exception) {
-                            Logger.e("PdfCache", "page $n failed: ${e.message}")
+                        if (!downloadPageWithRetry(fileId, n)) {
+                            Logger.e("PdfCache", "page $n failed after retries")
                             failed = true
                             break
                         }
                         cached = existingPages(fileId).size
                         publish(fileId, CacheProgress(name, cached, meta.pages))
                     }
-                    val status = if (failed) PdfCacheEntity.ST_FAILED else PdfCacheEntity.ST_DONE
+                    status = if (failed) PdfCacheEntity.ST_FAILED else PdfCacheEntity.ST_DONE
                     dao.setStatus(fileId, status)
-                    if (status == PdfCacheEntity.ST_DONE) _doneIds.value = _doneIds.value + fileId
+                    if (status == PdfCacheEntity.ST_DONE) {
+                        _doneIds.value = _doneIds.value + fileId
+                        _failedIds.value = _failedIds.value - fileId
+                    } else {
+                        _failedIds.value = _failedIds.value + fileId
+                    }
                     Logger.i(
                         "PdfCache",
                         "cache file=$fileId status=$status cached=${existingPages(fileId).size}/${meta.pages}"
                     )
                 } catch (e: Exception) {
                     Logger.e("PdfCache", "cache failed file=$fileId: ${e.message}")
+                    // Persist failure so the UI shows the failed state instead of
+                    // silently looking like "never tried".
+                    runCatching {
+                        if (dao.get(fileId) != null) {
+                            dao.setStatus(fileId, PdfCacheEntity.ST_FAILED)
+                            _failedIds.value = _failedIds.value + fileId
+                        }
+                    }
                 } finally {
                     _progress.value = _progress.value - fileId
-                    cancelNotification()
+                    if (status == PdfCacheEntity.ST_DONE) {
+                        cancelNotification()
+                    } else {
+                        // Keep the notification but flip it to an error the user
+                        // can act on — silent cancel reads as "download finished".
+                        notifyFailed(name, existingPages(fileId).size, meta?.pages ?: 0)
+                    }
                 }
             }
         }
+    }
+
+    /** Download one page, retrying transient network failures (connection abort, DNS). */
+    private suspend fun downloadPageWithRetry(fileId: String, page: Int): Boolean {
+        val delays = longArrayOf(1_000L, 3_000L)
+        for (attempt in 0..delays.size) {
+            if (attempt > 0) delay(delays[attempt - 1])
+            try {
+                downloadPage(fileId, page)
+                return true
+            } catch (e: Exception) {
+                Logger.w("PdfCache", "page $page attempt ${attempt + 1} failed: ${e.message}")
+            }
+        }
+        return false
     }
 
     private fun publish(fileId: String, p: CacheProgress) {
@@ -188,8 +247,41 @@ class PdfCacheManager(
         nm.cancel(NOTIF_ID)
     }
 
+    /** Replace the progress notification with a visible failure the user can act on. */
+    private fun notifyFailed(name: String, cached: Int, total: Int) {
+        val nm = context.getSystemService(NotificationManager::class.java) ?: return
+        if (Build.VERSION.SDK_INT >= 33 &&
+            context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) !=
+            PackageManager.PERMISSION_GRANTED
+        ) return
+        // Separate channel: the progress channel is IMPORTANCE_LOW (silent), but a
+        // failure must be noticeable or the user reads "notification gone" as success.
+        if (nm.getNotificationChannel(FAIL_CHANNEL) == null) {
+            nm.createNotificationChannel(
+                android.app.NotificationChannel(
+                    FAIL_CHANNEL,
+                    "Download errors",
+                    NotificationManager.IMPORTANCE_DEFAULT
+                )
+            )
+        }
+        val where = if (total > 0) " ($cached/$total pages saved)" else ""
+        val n = NotificationCompat.Builder(context, FAIL_CHANNEL)
+            .setSmallIcon(android.R.drawable.stat_notify_error)
+            .setContentTitle("PDF cache failed")
+            .setContentText("$name$where — tap Cache to resume")
+            .setStyle(
+                NotificationCompat.BigTextStyle()
+                    .bigText("$name$where — network error while caching. Pages already saved are kept; tap Cache again to resume.")
+            )
+            .setAutoCancel(true)
+            .build()
+        nm.notify(NOTIF_ID, n)
+    }
+
     companion object {
         private const val CHANNEL = "kiftd_downloads"
+        private const val FAIL_CHANNEL = "kiftd_download_errors"
         private const val NOTIF_ID = 43
     }
 }

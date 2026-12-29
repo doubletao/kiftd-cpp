@@ -33,7 +33,9 @@ class DownloadService : Service() {
         super.onCreate()
         createChannel()
         startForeground(NOTIF_ID, buildNotification("Preparing downloads…", -1))
-        val downloader = (application as KiftdApp).downloader
+        val app = application as KiftdApp
+        val downloader = app.downloader
+        val pdfCache = app.pdfCache
         Logger.i("DownloadService", "started")
 
         watchJob = scope.launch {
@@ -41,18 +43,27 @@ class DownloadService : Service() {
             while (true) {
                 val active = downloader.progress.value.values.toList()
                 val running = downloader.running.value
-                if (active.isEmpty() && !running) {
+                // PDF page-cache runs in PdfCacheManager's own scope; without this
+                // check the service would idle-stop and Android could kill a
+                // 10+ minute caching job mid-flight.
+                val pdfActive = pdfCache.progress.value.isNotEmpty()
+                if (active.isEmpty() && !running && !pdfActive) {
                     if (idleSince == 0L) idleSince = SystemClock.elapsedRealtime()
                     else if (SystemClock.elapsedRealtime() - idleSince >= 1500) break
                 } else {
                     idleSince = 0L
                     val nm = getSystemService(NotificationManager::class.java)
                     val current = active.lastOrNull()
+                    // Detailed PDF progress lives in PdfCacheManager's own
+                    // notification; here only reflect video/file downloads to
+                    // avoid two notifications reporting the same numbers.
                     nm.notify(
                         NOTIF_ID,
                         if (current == null) {
-                            // Worker running but first progress tick (400ms throttle) not yet in
-                            buildNotification("Preparing downloads…", -1)
+                            // PDF caching is the only active work: keep a generic
+                            // ongoing notification so the foreground service stays
+                            // legal without duplicating the PDF progress text.
+                            buildNotification("kiftd downloads", -1)
                         } else {
                             val text = if (active.size > 1) {
                                 "${current.name} (+${active.size - 1} more)"
