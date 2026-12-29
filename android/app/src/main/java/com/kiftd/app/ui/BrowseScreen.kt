@@ -330,6 +330,7 @@ fun BrowseScreen(api: ApiClient, onLogout: () -> Unit) {
 
     val progressMap by app.downloader.progress.collectAsState()
     val cachedIds by app.downloader.cachedIds.collectAsState()
+    val videoFailedIds by app.downloader.failedIds.collectAsState()
     val pdfDoneIds by app.pdfCache.doneIds.collectAsState()
     val pdfFailedIds by app.pdfCache.failedIds.collectAsState()
     val pdfProgressMap by app.pdfCache.progress.collectAsState()
@@ -902,6 +903,7 @@ fun BrowseScreen(api: ApiClient, onLogout: () -> Unit) {
                         val pdfProg = if (isPdf) pdfProgressMap[file.id] else null
                         val pdfFailed = isPdf && file.id in pdfFailedIds
                         val pdfDone = isPdf && file.id in pdfDoneIds
+                        val videoFailed = isVideo && file.id in videoFailedIds
                         ListItem(
                             headlineContent = {
                                 Text(file.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -922,7 +924,7 @@ fun BrowseScreen(api: ApiClient, onLogout: () -> Unit) {
                                 }
                                 Text(
                                     when {
-                                        pdfFailed -> "$base · cache failed"
+                                        pdfFailed || videoFailed -> "$base · cache failed"
                                         tc == "pending" || tc == "transcoding" -> "$base · transcoding…"
                                         tc == "done" -> "$base · transcoded"
                                         else -> base
@@ -969,7 +971,7 @@ fun BrowseScreen(api: ApiClient, onLogout: () -> Unit) {
                                             tint = CACHED_GREEN
                                         )
 
-                                        pdfFailed -> Icon(
+                                        pdfFailed || videoFailed -> Icon(
                                             Icons.Default.Error,
                                             "Cache failed",
                                             tint = MaterialTheme.colorScheme.error
@@ -1049,13 +1051,18 @@ fun BrowseScreen(api: ApiClient, onLogout: () -> Unit) {
                             if (isVideo || isPdf) {
                                 val pdfCached = isPdf && file.id in pdfDoneIds
                                 val pdfCaching = isPdf && pdfProgressMap.containsKey(file.id)
+                                val videoCached = isVideo && cached
+                                val videoCaching = isVideo && prog != null
+                                val cacheFailed =
+                                    (isPdf && file.id in pdfFailedIds) ||
+                                        (isVideo && file.id in videoFailedIds)
                                 DropdownMenuItem(
                                     text = {
                                         Text(
                                             when {
-                                                pdfCached -> "Remove cache"
-                                                pdfCaching -> "Caching…"
-                                                isPdf && file.id in pdfFailedIds -> "Retry cache"
+                                                pdfCached || videoCached -> "Remove cache"
+                                                pdfCaching || videoCaching -> "Caching…"
+                                                cacheFailed -> "Retry cache"
                                                 else -> "Cache"
                                             }
                                         )
@@ -1063,19 +1070,26 @@ fun BrowseScreen(api: ApiClient, onLogout: () -> Unit) {
                                     leadingIcon = {
                                         Icon(
                                             when {
-                                                pdfCached -> Icons.Default.Delete
+                                                pdfCached || videoCached -> Icons.Default.Delete
                                                 else -> Icons.Default.DownloadForOffline
                                             },
                                             null
                                         )
                                     },
-                                    enabled = !pdfCaching,
+                                    enabled = !pdfCaching && !videoCaching,
                                     onClick = {
                                         expandedMenuId = null
                                         when {
                                             isPdf && pdfCached -> scope.launch {
                                                 app.pdfCache.deletePdfCache(file.id)
                                                 snackbar.showSnackbar("PDF cache removed")
+                                            }
+
+                                            isVideo && videoCached -> {
+                                                app.downloader.deleteCache(file.id)
+                                                scope.launch {
+                                                    snackbar.showSnackbar("Cache removed")
+                                                }
                                             }
 
                                             isPdf -> {
@@ -1087,6 +1101,8 @@ fun BrowseScreen(api: ApiClient, onLogout: () -> Unit) {
                                                 }
                                             }
 
+                                            // Failed items re-enter the queue (enqueue
+                                            // only skips ST_DONE) and resume from .part.
                                             else -> downloadFiles(
                                                 listOf(file), OfflineFileEntity.TARGET_CACHE
                                             )

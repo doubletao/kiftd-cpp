@@ -76,6 +76,9 @@ interface OfflineFileDao {
     @Query("SELECT fileId FROM offline_file WHERE status = 1 AND target = 0")
     suspend fun getCachedIds(): List<String>
 
+    @Query("SELECT fileId FROM offline_file WHERE status = 2 AND target = 0")
+    suspend fun getFailedIds(): List<String>
+
     @Upsert
     suspend fun upsert(record: OfflineFileEntity)
 

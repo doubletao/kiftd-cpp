@@ -1,19 +1,23 @@
 package com.kiftd.app.data
 
+import android.Manifest
 import android.content.ContentValues
 import android.content.Context
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.os.SystemClock
 import android.provider.MediaStore
 import android.webkit.MimeTypeMap
+import androidx.core.app.NotificationCompat
 import com.kiftd.app.util.Logger
 import java.io.File
 import java.io.FileOutputStream
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import okhttp3.Request
@@ -40,6 +44,9 @@ class Downloader(
     /** fileIds with a completed offline cache (source of truth: DB) */
     val cachedIds = MutableStateFlow<Set<String>>(emptySet())
 
+    /** fileIds whose last cache attempt failed (status = ST_FAILED, target = TARGET_CACHE) */
+    val failedIds = MutableStateFlow<Set<String>>(emptySet())
+
     /** true while the queue worker is draining; the foreground service watches this */
     val running = MutableStateFlow(false)
 
@@ -47,7 +54,10 @@ class Downloader(
     private var worker: kotlinx.coroutines.Job? = null
 
     init {
-        scope.launch { refreshCachedIds() }
+        scope.launch {
+            refreshCachedIds()
+            failedIds.value = dao.getFailedIds().toSet()
+        }
     }
 
     /** Queue items for download. Suspending: once it returns the queue is populated and the worker kicked. */
@@ -73,6 +83,9 @@ class Downloader(
             )
             dao.upsert(rec)
             synchronized(queue) { queue.addLast(rec) }
+            if (rec.target == OfflineFileEntity.TARGET_CACHE) {
+                failedIds.value = failedIds.value - item.id
+            }
             added++
         }
         Logger.i("Downloader", "enqueue added=$added target=$target queue=${queue.size}")
@@ -116,20 +129,95 @@ class Downloader(
     private suspend fun runQueue() {
         running.value = true
         Logger.i("Downloader", "worker start")
+        var failedCount = 0
         while (true) {
             val task = synchronized(queue) { queue.removeFirstOrNull() } ?: break
             try {
-                download(task)
+                downloadWithRetry(task)
+                if (task.target == OfflineFileEntity.TARGET_CACHE) {
+                    failedIds.value = failedIds.value - task.fileId
+                }
             } catch (e: Exception) {
                 Logger.e("Downloader", "fail ${task.name}", e)
                 dao.upsert(task.copy(status = OfflineFileEntity.ST_FAILED))
+                if (task.target == OfflineFileEntity.TARGET_CACHE) {
+                    failedIds.value = failedIds.value + task.fileId
+                }
+                failedCount++
             } finally {
                 progress.value = progress.value - task.fileId
             }
         }
         running.value = false
         refreshCachedIds()
-        Logger.i("Downloader", "worker done, queue empty")
+        // The foreground progress notification is removed when the service idles
+        // out; without a failure notice the user reads "notification gone" as success.
+        if (failedCount > 0) notifyFailed(failedCount)
+        Logger.i("Downloader", "worker done, queue empty, failed=$failedCount")
+    }
+
+    /**
+     * One download attempt with retries for transient network errors (connection
+     * abort, DNS blips). Session expiry and 4xx client errors fail fast — retrying
+     * cannot fix them. The .part file keeps partial bytes so a retry resumes.
+     */
+    private suspend fun downloadWithRetry(task: OfflineFileEntity) {
+        val delays = longArrayOf(1_000L, 3_000L)
+        var lastError: Exception? = null
+        for (attempt in 0..delays.size) {
+            if (attempt > 0) delay(delays[attempt - 1])
+            try {
+                download(task)
+                return
+            } catch (e: Exception) {
+                if (!isRetryable(e)) throw e
+                Logger.w("Downloader", "${task.name} attempt ${attempt + 1} failed: ${e.message}")
+                lastError = e
+            }
+        }
+        throw lastError ?: IllegalStateException("downloadWithRetry: no attempt made")
+    }
+
+    private fun isRetryable(e: Exception): Boolean {
+        val msg = e.message ?: return true
+        if (msg == "session expired") return false
+        // ApiException("HTTP 4xx") — client errors won't fix themselves
+        return !msg.startsWith("HTTP 4")
+    }
+
+    /** Post a visible failure after the queue drains; separate id so the service's progress notif (42) and PDF's (43) are untouched. */
+    private fun notifyFailed(count: Int) {
+        val nm = context.getSystemService(android.app.NotificationManager::class.java) ?: return
+        if (Build.VERSION.SDK_INT >= 33 &&
+            context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) !=
+                PackageManager.PERMISSION_GRANTED
+        ) return
+        if (nm.getNotificationChannel(FAIL_CHANNEL) == null) {
+            nm.createNotificationChannel(
+                android.app.NotificationChannel(
+                    FAIL_CHANNEL,
+                    "Download errors",
+                    android.app.NotificationManager.IMPORTANCE_DEFAULT
+                )
+            )
+        }
+        val n = NotificationCompat.Builder(context, FAIL_CHANNEL)
+            .setSmallIcon(android.R.drawable.stat_notify_error)
+            .setContentTitle(if (count == 1) "Download failed" else "$count downloads failed")
+            .setContentText("Network error — tap Cache to resume")
+            .setStyle(
+                NotificationCompat.BigTextStyle()
+                    .bigText(
+                        if (count == 1) {
+                            "A download failed with a network error. Partial data is kept; tap Cache again to resume."
+                        } else {
+                            "$count downloads failed with a network error. Partial data is kept; tap Cache again to resume."
+                        }
+                    )
+            )
+            .setAutoCancel(true)
+            .build()
+        nm.notify(FAIL_NOTIF_ID, n)
     }
 
     private suspend fun download(task: OfflineFileEntity) {
@@ -254,5 +342,11 @@ class Downloader(
     private fun mimeType(name: String): String {
         val ext = name.substringAfterLast('.', "").lowercase()
         return MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "application/octet-stream"
+    }
+
+    companion object {
+        // Shared with PdfCacheManager so both failures land in one audible channel.
+        private const val FAIL_CHANNEL = "kiftd_download_errors"
+        private const val FAIL_NOTIF_ID = 44
     }
 }
