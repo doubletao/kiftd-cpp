@@ -18,6 +18,7 @@ import com.kiftd.app.data.ApiClient
 import com.kiftd.app.data.ProgressStore
 import com.kiftd.app.data.ReadProgressStore
 import com.kiftd.app.data.SessionStore
+import com.kiftd.app.data.SyncClient
 import com.kiftd.app.ui.BrowseScreen
 import com.kiftd.app.ui.LoginScreen
 import com.kiftd.app.ui.theme.KiftdTheme
@@ -34,7 +35,8 @@ class MainViewModel(
     private val api: ApiClient,
     private val session: SessionStore,
     private val progressStore: ProgressStore,
-    private val readStore: ReadProgressStore
+    private val readStore: ReadProgressStore,
+    private val syncClient: SyncClient
 ) : ViewModel() {
     var state by mutableStateOf<SessionState>(SessionState.Checking)
         private set
@@ -92,6 +94,7 @@ class MainViewModel(
     fun onLogout() {
         viewModelScope.launch {
             Logger.i("Session", "logout")
+            syncClient.leave()
             api.logout()
             state = SessionState.LoggedOut
         }
@@ -107,7 +110,7 @@ class MainActivity : ComponentActivity() {
         val factory = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>): T =
-                MainViewModel(app.api, app.session, app.progressStore, app.readStore) as T
+                MainViewModel(app.api, app.session, app.progressStore, app.readStore, app.syncClient) as T
         }
         val vm = ViewModelProvider(this, factory)[MainViewModel::class.java]
         mainVm = vm

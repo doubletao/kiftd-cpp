@@ -39,7 +39,7 @@ class KiftdApp : Application() {
         readStore = ReadProgressStore(db)
         downloader = Downloader(api, db, this)
         pdfCache = PdfCacheManager(api, db, this)
-        syncClient = SyncClient(api.http, session.serverUrl)
+        syncClient = SyncClient(api.http) { session.serverUrl }
         Logger.i(
             "App",
             "created server=${session.serverUrl.ifEmpty { "(unset)" }} session=${session.hasSession} " +

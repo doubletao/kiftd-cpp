@@ -619,6 +619,7 @@ watch(() => route.params.id, (id) => {
 onMounted(() => userStore.fetchUser())
 
 async function handleLogout() {
+  syncStore.leave()
   await userStore.logout()
   router.push('/login')
 }

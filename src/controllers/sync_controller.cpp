@@ -2,8 +2,9 @@
 #include "../utils/common.h"
 #include <nlohmann/json.hpp>
 #include <mutex>
-#include <optional>
 #include <set>
+#include <string>
+#include <unordered_map>
 
 namespace kiftd {
 
@@ -21,10 +22,10 @@ struct Room {
     std::set<crow::websocket::connection*> members;
 };
 
-std::optional<Room> g_room;
+// One room per logged-in user, so different accounts never share playback state.
+std::unordered_map<std::string, Room> g_rooms;
 std::mutex g_room_mutex;
 
-// Build the "state" message sent to a newly joined client
 std::string build_state_msg(const RoomState& s, size_t n) {
     nlohmann::json j;
     j["t"] = "state";
@@ -36,103 +37,140 @@ std::string build_state_msg(const RoomState& s, size_t n) {
     return j.dump();
 }
 
-// Broadcast a message to all members except the sender
-void broadcast(crow::websocket::connection* sender, const std::string& msg) {
-    std::lock_guard<std::mutex> lock(g_room_mutex);
-    if (!g_room) return;
-    for (auto* c : g_room->members) {
+std::string build_members_msg(size_t n) {
+    nlohmann::json j;
+    j["t"] = "members";
+    j["n"] = n;
+    return j.dump();
+}
+
+// Send to every member except `sender`; caller must hold g_room_mutex.
+void broadcast_locked(const Room& room, crow::websocket::connection* sender,
+                      const std::string& msg) {
+    for (auto* c : room.members) {
         if (c != sender) {
             c->send_text(msg);
         }
     }
 }
 
+bool read_string(const nlohmann::json& j, const char* key, std::string& out) {
+    if (!j.contains(key) || !j[key].is_string()) return false;
+    out = j[key].get<std::string>();
+    return true;
+}
+
+bool read_number(const nlohmann::json& j, const char* key, double& out) {
+    if (!j.contains(key) || !j[key].is_number()) return false;
+    out = j[key].get<double>();
+    return true;
+}
+
 } // namespace
 
 void register_sync_routes(crow::SimpleApp& app, const std::string& secret_key) {
     CROW_WEBSOCKET_ROUTE(app, "/api/sync")
-        .onaccept([&secret_key](const crow::request& req, void** ud) -> bool {
+        // Sync messages are tiny JSON objects; cap frames to avoid memory abuse.
+        .max_payload(4096)
+        .onaccept([secret_key](const crow::request& req, void** ud) -> bool {
             std::string user = get_user(req, secret_key);
             if (user.empty()) return false;
             *ud = new std::string(std::move(user));
             return true;
         })
         .onopen([&](crow::websocket::connection& conn) {
-            std::lock_guard<std::mutex> lock(g_room_mutex);
-            if (!g_room) g_room = Room{};
-            g_room->members.insert(&conn);
-
-            // Send current room state to the newly joined client
             auto* user = static_cast<std::string*>(conn.userdata());
-            (void)user;
-            conn.send_text(build_state_msg(g_room->state, g_room->members.size()));
+            if (!user || user->empty()) return;
+
+            std::lock_guard<std::mutex> lock(g_room_mutex);
+            Room& room = g_rooms[*user];
+            room.members.insert(&conn);
+
+            // Send current room state to the newly joined client and notify
+            // existing members of the updated member count.
+            conn.send_text(build_state_msg(room.state, room.members.size()));
+            broadcast_locked(room, &conn, build_members_msg(room.members.size()));
         })
         .onmessage([&](crow::websocket::connection& conn,
                        const std::string& data, bool is_binary) {
             if (is_binary) return;
 
-            auto msg = nlohmann::json::parse(data, nullptr, false);
-            if (msg.is_discarded() || !msg.contains("t")) return;
+            try {
+                auto* user = static_cast<std::string*>(conn.userdata());
+                if (!user || user->empty()) return;
 
-            std::string type = msg["t"].get<std::string>();
+                auto msg = nlohmann::json::parse(data, nullptr, false);
+                if (msg.is_discarded() || !msg.is_object() ||
+                    !msg.contains("t") || !msg["t"].is_string()) {
+                    return;
+                }
 
-            std::string out;
-            size_t member_count = 0;
-            {
+                std::string type = msg["t"].get<std::string>();
+                std::string fid;
+                bool has_fid = read_string(msg, "fid", fid);
+
                 std::lock_guard<std::mutex> lock(g_room_mutex);
-                if (!g_room) return;
-
-                auto& st = g_room->state;
-                auto& members = g_room->members;
-                member_count = members.size();
+                auto it = g_rooms.find(*user);
+                if (it == g_rooms.end()) return;
+                Room& room = it->second;
+                auto& st = room.state;
 
                 if (type == "play") {
-                    st.file_id = msg.value("fid", "");
-                    st.folder_id = msg.value("sid", "");
-                    st.position = msg.value("pos", 0.0);
+                    if (!has_fid || fid.empty()) return;
+                    st.file_id = fid;
+                    std::string sid;
+                    if (read_string(msg, "sid", sid)) st.folder_id = sid;
+                    double pos = 0.0;
+                    read_number(msg, "pos", pos);
+                    st.position = pos;
                     st.playing = true;
-                } else if (type == "pause") {
-                    st.position = msg.value("pos", st.position);
-                    st.playing = false;
-                } else if (type == "resume") {
-                    st.position = msg.value("pos", st.position);
-                    st.playing = true;
-                } else if (type == "seek") {
-                    st.position = msg.value("pos", st.position);
-                } else if (type == "sync") {
-                    st.position = msg.value("pos", st.position);
+                } else if (type == "pause" || type == "resume" ||
+                           type == "seek" || type == "sync") {
+                    // All non-play operations must target the file currently
+                    // broadcast by the room; ignores stale clients on another video.
+                    if (!has_fid || st.file_id.empty() || fid != st.file_id) return;
+                    double pos = st.position;
+                    read_number(msg, "pos", pos);
+                    st.position = pos;
+                    if (type == "pause") st.playing = false;
+                    else if (type == "resume") st.playing = true;
                 } else {
                     return; // unknown type
                 }
 
-                // Build broadcast message: original type + n, no 'from' needed
-                // (clients ignore their own echo via the send loop below)
                 nlohmann::json out_j;
                 out_j["t"] = type;
-                if (type == "play") {
-                    out_j["fid"] = st.file_id;
-                    out_j["sid"] = st.folder_id;
-                }
+                out_j["fid"] = st.file_id;
+                out_j["sid"] = st.folder_id;
                 out_j["pos"] = st.position;
-                out_j["n"] = member_count;
-                out = out_j.dump();
+                out_j["n"] = room.members.size();
+                broadcast_locked(room, &conn, out_j.dump());
+            } catch (const std::exception& e) {
+                CROW_LOG_WARNING << "sync message error: " << e.what();
+            } catch (...) {
+                CROW_LOG_WARNING << "sync message error: unknown exception";
             }
-
-            // Broadcast to everyone except sender
-            broadcast(&conn, out);
         })
         .onclose([&](crow::websocket::connection& conn, const std::string& reason) {
-            // Free userdata
+            (void)reason;
             auto* user = static_cast<std::string*>(conn.userdata());
-            delete user;
-            conn.userdata(nullptr);
+            std::string username = user ? *user : std::string();
+            if (user) {
+                delete user;
+                conn.userdata(nullptr);
+            }
+            if (username.empty()) return;
 
             std::lock_guard<std::mutex> lock(g_room_mutex);
-            if (!g_room) return;
-            g_room->members.erase(&conn);
-            if (g_room->members.empty()) {
-                g_room.reset(); // last member left, reset room
+            auto it = g_rooms.find(username);
+            if (it == g_rooms.end()) return;
+            Room& room = it->second;
+            room.members.erase(&conn);
+            if (room.members.empty()) {
+                g_rooms.erase(it);
+                return;
             }
+            broadcast_locked(room, nullptr, build_members_msg(room.members.size()));
         });
 }
 

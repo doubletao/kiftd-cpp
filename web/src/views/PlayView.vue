@@ -9,6 +9,9 @@
         <span class="ep-counter">{{ currentIndex + 1 }} / {{ videoFiles.length }}</span>
         <button class="btn-ep" :disabled="currentIndex >= videoFiles.length - 1" @click="switchEpisode(1)">Next &rsaquo;</button>
       </div>
+      <button v-if="sync.active" class="btn-sync-leave" @click="sync.leave()">
+        Watch Together ({{ sync.memberCount }}) &times;
+      </button>
     </div>
 
     <!-- Choice overlay for non-MP4 without cache -->
@@ -87,10 +90,26 @@ const route = useRoute()
 const router = useRouter()
 const sync = useSyncStore()
 
-// Flag to distinguish local vs remote-initiated video operations
-let applyingRemote = false
+// Sync playback currently sends absolute timeline positions; live mode's
+// local HLS timeline is unrelated, so it is excluded from sync operations.
+let remoteOpUntil = 0  // suppress echo for a short window after a remote op
 let pendingRemoteNav = false  // suppress play echo after remote-initiated navigation
+const REMOTE_ECHO_WINDOW_MS = 600
 let syncHeartbeat: number | null = null
+
+function beginRemoteOp() {
+  remoteOpUntil = Date.now() + REMOTE_ECHO_WINDOW_MS
+}
+
+function isRemoteApplying(): boolean {
+  return Date.now() < remoteOpUntil
+}
+
+function canSyncClient(fid: string): boolean {
+  // fileId is null while the room is empty: the first local play claims it.
+  return sync.active && (sync.fileId === null || sync.fileId === fid) &&
+    !isRemoteApplying() && playMode.value !== 'live'
+}
 
 const videoExts = ['mkv','avi','flv','wmv','mov','ts','m4v','rmvb','rm','3gp','f4v','vob']
 const directPlayExts = ['mp4']
@@ -347,13 +366,19 @@ async function handleTranscodeSubmit(preset: string, audioIndex: number, subtitl
 
 function onLoadedMetadata() {
   if (!videoRef.value) return
+  // Resume from query param (also used by remote sync navigation)
+  const queryTime = parseFloat(route.query.t as string)
+  if (queryTime > 0 && playMode.value !== 'live') {
+    // The remote navigation happened before metadata loaded; refresh the echo
+    // window now so the seek itself is not broadcast back.
+    if (pendingRemoteNav) beginRemoteOp()
+    videoRef.value.currentTime = queryTime
+  }
   // In live mode, m3u8 already starts from resume position - don't seek
   if (playMode.value === 'live') return
-  // Resume from query param or play history
-  const queryTime = parseFloat(route.query.t as string)
-  if (queryTime > 0) {
-    videoRef.value.currentTime = queryTime
-  } else if (playHistoryRecord.value && playHistoryRecord.value.file_id === fileId.value && playHistoryRecord.value.position > 0) {
+  if (!(queryTime > 0) && sync.active && sync.fileId === fileId.value && sync.position > 0) {
+    videoRef.value.currentTime = sync.position
+  } else if (!(queryTime > 0) && playHistoryRecord.value && playHistoryRecord.value.file_id === fileId.value && playHistoryRecord.value.position > 0) {
     videoRef.value.currentTime = playHistoryRecord.value.position
   }
   // Skip intro
@@ -397,27 +422,18 @@ function onVideoPlay() {
     pendingRemoteNav = false
     return
   }
-  if (applyingRemote || !sync.active) return
-  const pos = playMode.value === 'live'
-    ? (videoRef.value?.currentTime ?? 0) + liveTimeOffset
-    : (videoRef.value?.currentTime ?? 0)
-  sync.sendPlay(fileId.value, folderId.value, pos)
+  if (!canSyncClient(fileId.value)) return
+  sync.sendPlay(fileId.value, folderId.value, videoRef.value?.currentTime ?? 0)
 }
 
 function onVideoPause() {
-  if (applyingRemote || !sync.active) return
-  const pos = playMode.value === 'live'
-    ? (videoRef.value?.currentTime ?? 0) + liveTimeOffset
-    : (videoRef.value?.currentTime ?? 0)
-  sync.sendPause(pos)
+  if (!canSyncClient(fileId.value)) return
+  sync.sendPause(fileId.value, videoRef.value?.currentTime ?? 0)
 }
 
 function onVideoSeeked() {
-  if (applyingRemote || !sync.active) return
-  const pos = playMode.value === 'live'
-    ? (videoRef.value?.currentTime ?? 0) + liveTimeOffset
-    : (videoRef.value?.currentTime ?? 0)
-  sync.sendSeek(pos)
+  if (!canSyncClient(fileId.value)) return
+  sync.sendSeek(fileId.value, videoRef.value?.currentTime ?? 0)
 }
 
 // ---- Sync viewing: remote message handler ----
@@ -430,8 +446,9 @@ function handleRemoteMessage(msg: SyncMessage) {
       // Joined room: if someone is playing, jump to that video
       if (msg.fid && msg.fid !== fileId.value) {
         const target = videoFiles.value.find(f => f.id === msg.fid)
-        if (target) {
+        if (target && msg.sid === folderId.value) {
           pendingRemoteNav = true
+          beginRemoteOp()
           const q = msg.pos && msg.pos > 0 ? `?t=${msg.pos}` : ''
           router.push(`/play/${folderId.value}/${msg.fid}${q}`)
         }
@@ -452,8 +469,9 @@ function handleRemoteMessage(msg: SyncMessage) {
       if (msg.fid !== fileId.value) {
         // Different video: navigate to it
         const target = videoFiles.value.find(f => f.id === msg.fid)
-        if (target) {
+        if (target && msg.sid === folderId.value) {
           pendingRemoteNav = true
+          beginRemoteOp()
           const q = msg.pos && msg.pos > 0 ? `?t=${msg.pos}` : ''
           router.push(`/play/${folderId.value}/${msg.fid}${q}`)
         }
@@ -468,7 +486,8 @@ function handleRemoteMessage(msg: SyncMessage) {
       break
     }
     case 'pause': {
-      if (!video || !msg.pos) break
+      // Ignore operations that belong to a different file
+      if (!video || msg.fid !== fileId.value || msg.pos == null || playMode.value === 'live') break
       applyRemote(() => {
         if (Math.abs(video.currentTime - msg.pos!) > 1.5) {
           video.currentTime = msg.pos!
@@ -478,7 +497,7 @@ function handleRemoteMessage(msg: SyncMessage) {
       break
     }
     case 'resume': {
-      if (!video) break
+      if (!video || msg.fid !== fileId.value || playMode.value === 'live') break
       applyRemote(() => {
         if (msg.pos != null && Math.abs(video.currentTime - msg.pos) > 1.5) {
           video.currentTime = msg.pos
@@ -488,7 +507,7 @@ function handleRemoteMessage(msg: SyncMessage) {
       break
     }
     case 'seek': {
-      if (!video || msg.pos == null) break
+      if (!video || msg.fid !== fileId.value || msg.pos == null || playMode.value === 'live') break
       applyRemote(() => {
         if (Math.abs(video.currentTime - msg.pos!) > 1.5) {
           video.currentTime = msg.pos!
@@ -498,7 +517,7 @@ function handleRemoteMessage(msg: SyncMessage) {
     }
     case 'sync': {
       // Heartbeat: correct drift if > 2s
-      if (!video || msg.pos == null) break
+      if (!video || msg.fid !== fileId.value || msg.pos == null || playMode.value === 'live') break
       if (Math.abs(video.currentTime - msg.pos) > 2) {
         applyRemote(() => {
           video.currentTime = msg.pos!
@@ -511,13 +530,8 @@ function handleRemoteMessage(msg: SyncMessage) {
 
 // Execute a remote-initiated operation without echoing it back
 function applyRemote(fn: () => void) {
-  applyingRemote = true
-  try {
-    fn()
-  } finally {
-    // Reset on next tick so play/pause/seeked events fired by fn are suppressed
-    nextTick(() => { applyingRemote = false })
-  }
+  beginRemoteOp()
+  fn()
 }
 
 // ---- Sync viewing: heartbeat ----
@@ -525,11 +539,11 @@ function applyRemote(fn: () => void) {
 function startSyncHeartbeat() {
   if (syncHeartbeat) return
   syncHeartbeat = window.setInterval(() => {
-    if (!sync.active || !videoRef.value) return
-    const pos = playMode.value === 'live'
-      ? videoRef.value.currentTime + liveTimeOffset
-      : videoRef.value.currentTime
-    sync.sendSync(pos)
+    const video = videoRef.value
+    // Only a loaded, ready video of the room's current file may report progress
+    if (!sync.active || !video || playMode.value === null || playMode.value === 'live') return
+    if (video.readyState < 1 || !sync.fileId || sync.fileId !== fileId.value) return
+    sync.sendSync(fileId.value, video.currentTime)
   }, 5000)
 }
 
@@ -665,14 +679,30 @@ function onKeyDown(e: KeyboardEvent) {
   }
 }
 
+let viewUnmounted = false
+
 onMounted(() => {
-  loadFolder()
   document.addEventListener('keydown', onKeyDown)
   sync.setRemoteHandler(handleRemoteMessage)
   startSyncHeartbeat()
+  // Joining happens in HomeView, so the room's `state` arrived before this
+  // view mounted. Apply the cached room state once the folder list is loaded
+  // (needed for cross-video navigation).
+  loadFolder().then(() => {
+    if (viewUnmounted || !sync.active || !sync.fileId) return
+    handleRemoteMessage({
+      t: 'state',
+      fid: sync.fileId,
+      sid: sync.folderId ?? undefined,
+      pos: sync.position,
+      playing: sync.playing,
+      n: sync.memberCount,
+    })
+  })
 })
 
 onUnmounted(() => {
+  viewUnmounted = true
   document.removeEventListener('keydown', onKeyDown)
   sync.setRemoteHandler(null)
   stopSyncHeartbeat()
@@ -748,6 +778,15 @@ watch(() => route.params.fileId, (newId, oldId) => {
   display: flex;
   align-items: center;
   gap: 0.5rem;
+}
+.btn-sync-leave {
+  background: rgba(102, 126, 234, 0.2);
+  border: 1px solid #667eea;
+  color: #fff;
+  border-radius: 6px;
+  padding: 0.2rem 0.6rem;
+  font-size: 0.8rem;
+  cursor: pointer;
 }
 .btn-ep {
   background: none;

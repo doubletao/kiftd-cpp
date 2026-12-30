@@ -1,5 +1,8 @@
 package com.kiftd.app.data
 
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -14,83 +17,145 @@ import okhttp3.WebSocketListener
 /**
  * WebSocket client for the "watch together" sync feature.
  *
- * Protocol: see doc/SYNC_VIEWING.md. The server holds a single in-memory room
- * state; every client is an equal "remote control". Messages received from the
+ * Protocol: see doc/SYNC_VIEWING.md. The server keeps one in-memory room per
+ * user; every client is an equal "remote control". Messages received from the
  * server are dispatched to [onRemote] so the player screen can apply them.
  */
-class SyncClient(private val http: OkHttpClient, private val serverUrl: String) {
+class SyncClient(
+    private val http: OkHttpClient,
+    private val serverUrlProvider: () -> String
+) {
 
     private val json = Json { ignoreUnknownKeys = true }
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     var active by mutableStateOf(false)
         private set
     var memberCount by mutableStateOf(0)
         private set
+    /** Last connection error shown in the player top bar, null when healthy. */
+    var lastError by mutableStateOf<String?>(null)
+        private set
+
+    /** File the room is currently playing, null when the room is empty. */
+    var roomFileId: String? = null
+        private set
 
     /** Set by PlayerScreen to receive remote-initiated operations. */
     var onRemote: ((SyncMessage) -> Unit)? = null
 
-    private var ws: WebSocket? = null
-    private var applyingRemote = false
+    /** Invoked when the server reports an empty room right after joining. */
+    var onStateEmpty: (() -> Unit)? = null
 
-    fun join() {
-        if (active) return
-        val base = serverUrl.trimEnd('/')
+    @Volatile
+    private var ws: WebSocket? = null
+    @Volatile
+    private var attempt = 0
+    private var remoteOpUntil = 0L
+
+    private fun runOnMain(block: () -> Unit) {
+        if (Looper.myLooper() == Looper.getMainLooper()) block() else mainHandler.post(block)
+    }
+
+    /** Connect; returns true if a connection attempt was actually started. */
+    fun join(): Boolean {
+        if (active || ws != null) return false
+        val base = serverUrlProvider().trimEnd('/')
+        if (base.isEmpty()) {
+            Logger.e("Sync", "join ignored: server url is empty")
+            runOnMain { lastError = "Server URL not configured" }
+            return false
+        }
         val wsUrl = base
             .replaceFirst("http://", "ws://")
             .replaceFirst("https://", "wss://") + "/api/sync"
+        val request = try {
+            Request.Builder().url(wsUrl).build()
+        } catch (e: IllegalArgumentException) {
+            Logger.e("Sync", "invalid url $wsUrl: ${e.message}", e)
+            runOnMain { lastError = "Invalid server URL" }
+            return false
+        }
         Logger.i("Sync", "connecting $wsUrl")
-        val request = Request.Builder().url(wsUrl).build()
-        ws = http.newWebSocket(request, object : WebSocketListener() {
+        val token = ++attempt
+        val socket = http.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
                 Logger.i("Sync", "connected")
-                active = true
+                runOnMain {
+                    if (attempt != token) return@runOnMain
+                    active = true
+                    lastError = null
+                }
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
+                if (attempt != token) return
                 val msg = runCatching {
                     json.decodeFromString(SyncMessage.serializer(), text)
                 }.getOrNull() ?: return
-                handleServerMessage(msg)
+                handleServerMessage(token, msg)
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                 Logger.e("Sync", "failure: ${t.message}", t)
-                reset()
+                reset(token, t.message ?: "connection failed")
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
                 Logger.i("Sync", "closed code=$code reason=$reason")
-                reset()
+                reset(token, null)
             }
         })
+        ws = socket
+        return true
     }
 
     fun leave() {
         Logger.i("Sync", "leave")
-        ws?.close(1000, "leave")
+        attempt++
+        val socket = ws
         ws = null
-        reset()
-    }
-
-    private fun reset() {
-        active = false
-        memberCount = 0
-        ws = null
-    }
-
-    private fun handleServerMessage(msg: SyncMessage) {
-        when (msg.t) {
-            "state" -> {
-                memberCount = msg.n ?: 1
-            }
-            "play", "pause", "resume", "seek", "sync" -> {
-                if (msg.n != null) memberCount = msg.n
-            }
-            else -> return
+        socket?.close(1000, "leave")
+        runOnMain {
+            active = false
+            memberCount = 0
+            roomFileId = null
+            lastError = null
         }
-        // Dispatch on main thread so Compose state updates are safe
-        android.os.Handler(android.os.Looper.getMainLooper()).post {
+    }
+
+    private fun reset(token: Int, error: String?) {
+        runOnMain {
+            if (attempt != token) return@runOnMain
+            ws = null
+            active = false
+            memberCount = 0
+            roomFileId = null
+            if (error != null) lastError = error
+        }
+    }
+
+    private fun handleServerMessage(token: Int, msg: SyncMessage) {
+        runOnMain {
+            if (attempt != token) return@runOnMain
+            when (msg.t) {
+                "state" -> {
+                    roomFileId = msg.fid
+                    memberCount = msg.n ?: 1
+                    if (msg.fid.isNullOrEmpty() && onStateEmpty != null) {
+                        onStateEmpty?.invoke()
+                    }
+                }
+                "members" -> {
+                    memberCount = msg.n ?: memberCount
+                    return@runOnMain
+                }
+                "play", "pause", "resume", "seek", "sync" -> {
+                    if (msg.t == "play") roomFileId = msg.fid
+                    if (msg.n != null) memberCount = msg.n
+                }
+                else -> return@runOnMain
+            }
             onRemote?.invoke(msg)
         }
     }
@@ -98,40 +163,37 @@ class SyncClient(private val http: OkHttpClient, private val serverUrl: String) 
     // ---- Send helpers (called from player event listeners) ----
 
     fun sendPlay(fid: String, sid: String, pos: Double) {
-        send("""{"t":"play","fid":"$fid","sid":"$sid","pos":$pos}""")
+        roomFileId = fid
+        send(SyncMessage(t = "play", fid = fid, sid = sid, pos = pos))
     }
 
-    fun sendPause(pos: Double) = send("""{"t":"pause","pos":$pos}""")
+    fun sendPause(fid: String, pos: Double) = send(SyncMessage(t = "pause", fid = fid, pos = pos))
 
-    fun sendResume(pos: Double) = send("""{"t":"resume","pos":$pos}""")
+    fun sendResume(fid: String, pos: Double) = send(SyncMessage(t = "resume", fid = fid, pos = pos))
 
-    fun sendSeek(pos: Double) = send("""{"t":"seek","pos":$pos}""")
+    fun sendSeek(fid: String, pos: Double) = send(SyncMessage(t = "seek", fid = fid, pos = pos))
 
-    fun sendSync(pos: Double) = send("""{"t":"sync","pos":$pos}""")
+    fun sendSync(fid: String, pos: Double) = send(SyncMessage(t = "sync", fid = fid, pos = pos))
 
-    private fun send(payload: String) {
+    private fun send(msg: SyncMessage) {
         if (!active) return
+        val payload = runCatching {
+            json.encodeToString(SyncMessage.serializer(), msg)
+        }.getOrNull() ?: return
         ws?.send(payload)
     }
 
     // ---- Remote-operation guard ----
 
-    /** Run [fn] while suppressing local event echo (prevents sync loops). */
+    /** Run [fn] while suppressing local event echo for a short window. */
     fun applyRemote(fn: () -> Unit) {
-        applyingRemote = true
-        try {
-            fn()
-        } finally {
-            // Reset on next main-loop pass so ExoPlayer listeners fired by fn
-            // see the flag, then clear for subsequent local operations.
-            android.os.Handler(android.os.Looper.getMainLooper()).post {
-                applyingRemote = false
-            }
-        }
+        remoteOpUntil = SystemClock.uptimeMillis() + REMOTE_ECHO_WINDOW_MS
+        fn()
     }
 
-    fun isApplyingRemote(): Boolean = applyingRemote
+    fun isApplyingRemote(): Boolean = SystemClock.uptimeMillis() < remoteOpUntil
 
-    /** True if a remote-initiated navigation just happened (suppress autoplay echo). */
-    var pendingRemoteNav = false
+    private companion object {
+        const val REMOTE_ECHO_WINDOW_MS = 600L
+    }
 }

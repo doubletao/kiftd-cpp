@@ -168,10 +168,15 @@ fun PlayerScreen(
                         if (!syncClient.active || syncClient.isApplyingRemote()) return
                         val pos = exo.currentPosition / 1000.0
                         val fid = episodes.getOrNull(exo.currentMediaItemIndex)?.file?.id ?: return
+                        val roomFid = syncClient.roomFileId
                         if (playWhenReady) {
-                            syncClient.sendPlay(fid, folderId, pos)
-                        } else {
-                            syncClient.sendPause(pos)
+                            // Only claim the room when it is empty or already on this file;
+                            // a room playing another video is left alone (no cross-video nav).
+                            if (roomFid == null || roomFid == fid) {
+                                syncClient.sendPlay(fid, folderId, pos)
+                            }
+                        } else if (roomFid == fid) {
+                            syncClient.sendPause(fid, pos)
                         }
                     }
 
@@ -221,9 +226,18 @@ fun PlayerScreen(
                         if (reason == Player.DISCONTINUITY_REASON_SEEK &&
                             syncClient.active && !syncClient.isApplyingRemote()
                         ) {
-                            syncClient.sendSeek(newPosition.positionMs / 1000.0)
+                            val fid = episodes.getOrNull(exo.currentMediaItemIndex)?.file?.id
+                            if (fid != null && syncClient.roomFileId == fid) {
+                                syncClient.sendSeek(fid, newPosition.positionMs / 1000.0)
+                            }
                         }
                         if (reason != Player.DISCONTINUITY_REASON_AUTO_TRANSITION) return
+                        // Sync: next episode is now playing
+                        if (syncClient.active && !syncClient.isApplyingRemote()) {
+                            episodes.getOrNull(newPosition.mediaItemIndex)?.file?.id?.let { fid ->
+                                syncClient.sendPlay(fid, folderId, newPosition.positionMs / 1000.0)
+                            }
+                        }
                         val prev = episodes.getOrNull(oldPosition.mediaItemIndex) ?: return
                         val pos = oldPosition.positionMs
                         Logger.i("Player", "auto-advance save ${prev.file.name} pos=${pos}ms")
@@ -302,6 +316,8 @@ fun PlayerScreen(
                         if (msg.playing == false && player.playWhenReady) player.pause()
                     }
                 }
+                // Different file: leave the player on its current video; no
+                // cross-video navigation here (documented limitation).
             }
             "play" -> {
                 if (msg.fid != null && msg.fid == currentFid) {
@@ -317,7 +333,7 @@ fun PlayerScreen(
                 // Different file: cross-video navigation not supported in-player
             }
             "pause" -> {
-                if (msg.pos != null) {
+                if (msg.fid == currentFid && msg.pos != null) {
                     vid.applyRemote {
                         if (kotlin.math.abs(player.currentPosition / 1000.0 - msg.pos) > 1.5) {
                             player.seekTo((msg.pos * 1000).toLong())
@@ -327,17 +343,19 @@ fun PlayerScreen(
                 }
             }
             "resume" -> {
-                vid.applyRemote {
-                    msg.pos?.let {
-                        if (kotlin.math.abs(player.currentPosition / 1000.0 - it) > 1.5) {
-                            player.seekTo((it * 1000).toLong())
+                if (msg.fid == currentFid) {
+                    vid.applyRemote {
+                        msg.pos?.let {
+                            if (kotlin.math.abs(player.currentPosition / 1000.0 - it) > 1.5) {
+                                player.seekTo((it * 1000).toLong())
+                            }
                         }
+                        if (!player.playWhenReady) player.play()
                     }
-                    if (!player.playWhenReady) player.play()
                 }
             }
             "seek" -> {
-                if (msg.pos != null) {
+                if (msg.fid == currentFid && msg.pos != null) {
                     vid.applyRemote {
                         if (kotlin.math.abs(player.currentPosition / 1000.0 - msg.pos) > 1.5) {
                             player.seekTo((msg.pos * 1000).toLong())
@@ -347,7 +365,7 @@ fun PlayerScreen(
             }
             "sync" -> {
                 // Heartbeat: correct drift if > 2s
-                if (msg.pos != null) {
+                if (msg.fid == currentFid && msg.pos != null) {
                     val drift = kotlin.math.abs(player.currentPosition / 1000.0 - msg.pos)
                     if (drift > 2.0) {
                         vid.applyRemote {
@@ -549,7 +567,18 @@ fun PlayerScreen(
     // ---- Sync viewing: receive remote operations ----
     DisposableEffect(syncClient) {
         syncClient.onRemote = { msg -> handleRemoteSync(msg) }
-        onDispose { syncClient.onRemote = null }
+        syncClient.onStateEmpty = {
+            val fid = episodes.getOrNull(player.currentMediaItemIndex)?.file?.id
+            if (fid != null && syncClient.active) {
+                syncClient.sendPlay(fid, folderId, player.currentPosition / 1000.0)
+            }
+        }
+        onDispose {
+            syncClient.onRemote = null
+            syncClient.onStateEmpty = null
+            // Leaving the player exits watch-together; there is no sync UI outside it.
+            syncClient.leave()
+        }
     }
 
     // ---- Sync viewing: 5s heartbeat to correct drift ----
@@ -557,8 +586,11 @@ fun PlayerScreen(
         if (!syncClient.active) return@LaunchedEffect
         while (true) {
             delay(5_000)
-            if (syncClient.active) {
-                syncClient.sendSync(player.currentPosition / 1000.0)
+            if (syncClient.active && !syncClient.isApplyingRemote()) {
+                val fid = episodes.getOrNull(player.currentMediaItemIndex)?.file?.id
+                if (fid != null && syncClient.roomFileId == fid) {
+                    syncClient.sendSync(fid, player.currentPosition / 1000.0)
+                }
             }
         }
     }
@@ -759,7 +791,11 @@ fun PlayerScreen(
                 }
                 // Watch-together toggle
                 IconButton(onClick = {
-                    if (syncClient.active) syncClient.leave() else syncClient.join()
+                    if (syncClient.active) {
+                        syncClient.leave()
+                    } else {
+                        syncClient.join()
+                    }
                 }) {
                     Icon(
                         Icons.Default.Groups,
@@ -772,6 +808,16 @@ fun PlayerScreen(
                         "${syncClient.memberCount}",
                         color = Color(0xFF667EEA),
                         style = MaterialTheme.typography.labelSmall,
+                        modifier = Modifier.padding(end = 4.dp)
+                    )
+                }
+                syncClient.lastError?.let { err ->
+                    Text(
+                        err,
+                        color = Color(0xFFFF6B6B),
+                        style = MaterialTheme.typography.labelSmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.padding(end = 4.dp)
                     )
                 }
