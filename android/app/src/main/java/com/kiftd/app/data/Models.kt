@@ -183,3 +183,15 @@ data class ZipStatusResponse(val status: String = "none")
 
 @Serializable
 data class ZipDeleteResponse(val deleted: Boolean = false, val cancelled: Boolean = false)
+
+// ---- Sync viewing (WebSocket) ----
+
+@Serializable
+data class SyncMessage(
+    val t: String,
+    val fid: String? = null,
+    val sid: String? = null,
+    val pos: Double? = null,
+    val playing: Boolean? = null,
+    val n: Int? = null
+)

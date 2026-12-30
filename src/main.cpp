@@ -17,6 +17,7 @@
 #include "controllers/play_history_controller.h"
 #include "controllers/admin_controller.h"
 #include "controllers/user_controller.h"
+#include "controllers/sync_controller.h"
 #include "utils/sha256.h"
 
 namespace fs = std::filesystem;
@@ -163,6 +164,7 @@ int main(int argc, char* argv[]) {
     register_share_routes(app, db, file_store, cfg.secret_key);
     register_transcode_routes(app, db, file_store, transcode_mgr, live_segmenter, cfg);
     register_play_history_routes(app, db, cfg, cfg.secret_key);
+    register_sync_routes(app, cfg.secret_key);
 
     // Static file serving + SPA fallback
     CROW_ROUTE(app, "/<path>")

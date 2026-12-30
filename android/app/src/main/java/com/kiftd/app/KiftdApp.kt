@@ -8,6 +8,7 @@ import com.kiftd.app.data.PdfCacheManager
 import com.kiftd.app.data.ProgressStore
 import com.kiftd.app.data.ReadProgressStore
 import com.kiftd.app.data.SessionStore
+import com.kiftd.app.data.SyncClient
 import com.kiftd.app.util.CrashHandler
 import com.kiftd.app.util.Logger
 
@@ -24,6 +25,8 @@ class KiftdApp : Application() {
         private set
     lateinit var pdfCache: PdfCacheManager
         private set
+    lateinit var syncClient: SyncClient
+        private set
 
     override fun onCreate() {
         super.onCreate()
@@ -36,6 +39,7 @@ class KiftdApp : Application() {
         readStore = ReadProgressStore(db)
         downloader = Downloader(api, db, this)
         pdfCache = PdfCacheManager(api, db, this)
+        syncClient = SyncClient(api.http, session.serverUrl)
         Logger.i(
             "App",
             "created server=${session.serverUrl.ifEmpty { "(unset)" }} session=${session.hasSession} " +

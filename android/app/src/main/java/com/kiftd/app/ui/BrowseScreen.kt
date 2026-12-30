@@ -1360,6 +1360,7 @@ fun BrowseScreen(api: ApiClient, onLogout: () -> Unit) {
             folderName = playingFolderName,
             session = app.session,
             progressStore = app.progressStore,
+            syncClient = app.syncClient,
             localPath = playingLocal,
             playlist = playingPlaylist,
             skipIntroSec = playingSkipIntro,

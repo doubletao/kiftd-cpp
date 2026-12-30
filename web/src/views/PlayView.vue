@@ -36,6 +36,9 @@
       <video ref="videoRef" :src="videoUrl" controls autoplay
              @loadedmetadata="onLoadedMetadata"
              @timeupdate="onTimeUpdate"
+             @play="onVideoPlay"
+             @pause="onVideoPause"
+             @seeked="onVideoSeeked"
              @ended="onEnded"></video>
     </div>
 
@@ -78,9 +81,16 @@ import Hls from 'hls.js'
 import { getFolder, getTranscodeConfig, getTranscodeStatus, submitTranscode, getPlayHistory, updatePlayHistory, deletePlayHistory, getTranscodeStreamUrl, getPreviewUrl, getLivePlaylistUrl, setFolderSkip } from '../api'
 import TranscodeDialog from '../components/TranscodeDialog.vue'
 import { naturalCompare } from '../utils/naturalCompare'
+import { useSyncStore, type SyncMessage } from '../stores/sync'
 
 const route = useRoute()
 const router = useRouter()
+const sync = useSyncStore()
+
+// Flag to distinguish local vs remote-initiated video operations
+let applyingRemote = false
+let pendingRemoteNav = false  // suppress play echo after remote-initiated navigation
+let syncHeartbeat: number | null = null
 
 const videoExts = ['mkv','avi','flv','wmv','mov','ts','m4v','rmvb','rm','3gp','f4v','vob']
 const directPlayExts = ['mp4']
@@ -380,6 +390,156 @@ function onTimeUpdate() {
   }
 }
 
+// ---- Sync viewing: local event handlers ----
+
+function onVideoPlay() {
+  if (pendingRemoteNav) {
+    pendingRemoteNav = false
+    return
+  }
+  if (applyingRemote || !sync.active) return
+  const pos = playMode.value === 'live'
+    ? (videoRef.value?.currentTime ?? 0) + liveTimeOffset
+    : (videoRef.value?.currentTime ?? 0)
+  sync.sendPlay(fileId.value, folderId.value, pos)
+}
+
+function onVideoPause() {
+  if (applyingRemote || !sync.active) return
+  const pos = playMode.value === 'live'
+    ? (videoRef.value?.currentTime ?? 0) + liveTimeOffset
+    : (videoRef.value?.currentTime ?? 0)
+  sync.sendPause(pos)
+}
+
+function onVideoSeeked() {
+  if (applyingRemote || !sync.active) return
+  const pos = playMode.value === 'live'
+    ? (videoRef.value?.currentTime ?? 0) + liveTimeOffset
+    : (videoRef.value?.currentTime ?? 0)
+  sync.sendSeek(pos)
+}
+
+// ---- Sync viewing: remote message handler ----
+
+function handleRemoteMessage(msg: SyncMessage) {
+  const video = videoRef.value
+
+  switch (msg.t) {
+    case 'state': {
+      // Joined room: if someone is playing, jump to that video
+      if (msg.fid && msg.fid !== fileId.value) {
+        const target = videoFiles.value.find(f => f.id === msg.fid)
+        if (target) {
+          pendingRemoteNav = true
+          const q = msg.pos && msg.pos > 0 ? `?t=${msg.pos}` : ''
+          router.push(`/play/${folderId.value}/${msg.fid}${q}`)
+        }
+      } else if (msg.fid === fileId.value && msg.pos != null && video) {
+        // Same video: sync position
+        applyRemote(() => {
+          if (Math.abs(video.currentTime - msg.pos!) > 1.5) {
+            video.currentTime = msg.pos!
+          }
+          if (msg.playing && video.paused) video.play().catch(() => {})
+          if (!msg.playing && !video.paused) video.pause()
+        })
+      }
+      break
+    }
+    case 'play': {
+      if (!msg.fid) break
+      if (msg.fid !== fileId.value) {
+        // Different video: navigate to it
+        const target = videoFiles.value.find(f => f.id === msg.fid)
+        if (target) {
+          pendingRemoteNav = true
+          const q = msg.pos && msg.pos > 0 ? `?t=${msg.pos}` : ''
+          router.push(`/play/${folderId.value}/${msg.fid}${q}`)
+        }
+      } else if (video) {
+        applyRemote(() => {
+          if (msg.pos != null && Math.abs(video.currentTime - msg.pos) > 1.5) {
+            video.currentTime = msg.pos
+          }
+          if (video.paused) video.play().catch(() => {})
+        })
+      }
+      break
+    }
+    case 'pause': {
+      if (!video || !msg.pos) break
+      applyRemote(() => {
+        if (Math.abs(video.currentTime - msg.pos!) > 1.5) {
+          video.currentTime = msg.pos!
+        }
+        if (!video.paused) video.pause()
+      })
+      break
+    }
+    case 'resume': {
+      if (!video) break
+      applyRemote(() => {
+        if (msg.pos != null && Math.abs(video.currentTime - msg.pos) > 1.5) {
+          video.currentTime = msg.pos
+        }
+        if (video.paused) video.play().catch(() => {})
+      })
+      break
+    }
+    case 'seek': {
+      if (!video || msg.pos == null) break
+      applyRemote(() => {
+        if (Math.abs(video.currentTime - msg.pos!) > 1.5) {
+          video.currentTime = msg.pos!
+        }
+      })
+      break
+    }
+    case 'sync': {
+      // Heartbeat: correct drift if > 2s
+      if (!video || msg.pos == null) break
+      if (Math.abs(video.currentTime - msg.pos) > 2) {
+        applyRemote(() => {
+          video.currentTime = msg.pos!
+        })
+      }
+      break
+    }
+  }
+}
+
+// Execute a remote-initiated operation without echoing it back
+function applyRemote(fn: () => void) {
+  applyingRemote = true
+  try {
+    fn()
+  } finally {
+    // Reset on next tick so play/pause/seeked events fired by fn are suppressed
+    nextTick(() => { applyingRemote = false })
+  }
+}
+
+// ---- Sync viewing: heartbeat ----
+
+function startSyncHeartbeat() {
+  if (syncHeartbeat) return
+  syncHeartbeat = window.setInterval(() => {
+    if (!sync.active || !videoRef.value) return
+    const pos = playMode.value === 'live'
+      ? videoRef.value.currentTime + liveTimeOffset
+      : videoRef.value.currentTime
+    sync.sendSync(pos)
+  }, 5000)
+}
+
+function stopSyncHeartbeat() {
+  if (syncHeartbeat) {
+    clearInterval(syncHeartbeat)
+    syncHeartbeat = null
+  }
+}
+
 function onEnded() {
   // Check if watched enough
   const pct = duration.value > 0 ? (currentTime.value / duration.value) * 100 : 100
@@ -508,10 +668,14 @@ function onKeyDown(e: KeyboardEvent) {
 onMounted(() => {
   loadFolder()
   document.addEventListener('keydown', onKeyDown)
+  sync.setRemoteHandler(handleRemoteMessage)
+  startSyncHeartbeat()
 })
 
 onUnmounted(() => {
   document.removeEventListener('keydown', onKeyDown)
+  sync.setRemoteHandler(null)
+  stopSyncHeartbeat()
   // Persist any pending skip setting before leaving
   flushSkipSave()
   // Save progress on leave

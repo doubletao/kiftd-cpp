@@ -25,6 +25,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.BrightnessHigh
+import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.SkipNext
@@ -66,6 +67,8 @@ import androidx.media3.ui.PlayerView
 import com.kiftd.app.data.FileItem
 import com.kiftd.app.data.ProgressStore
 import com.kiftd.app.data.SessionStore
+import com.kiftd.app.data.SyncClient
+import com.kiftd.app.data.SyncMessage
 import com.kiftd.app.util.Logger
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CoroutineScope
@@ -85,6 +88,7 @@ fun PlayerScreen(
     folderName: String,
     session: SessionStore,
     progressStore: ProgressStore,
+    syncClient: SyncClient,
     localPath: String? = null,
     playlist: List<Episode>? = null,
     skipIntroSec: Double = 0.0,
@@ -159,6 +163,18 @@ fun PlayerScreen(
                         errorText = error.errorCodeName
                     }
 
+                    // ---- Sync viewing: notify peers of play/pause ----
+                    override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                        if (!syncClient.active || syncClient.isApplyingRemote()) return
+                        val pos = exo.currentPosition / 1000.0
+                        val fid = episodes.getOrNull(exo.currentMediaItemIndex)?.file?.id ?: return
+                        if (playWhenReady) {
+                            syncClient.sendPlay(fid, folderId, pos)
+                        } else {
+                            syncClient.sendPause(pos)
+                        }
+                    }
+
                     override fun onPlaybackStateChanged(playbackState: Int) {
                         when (playbackState) {
                             Player.STATE_READY -> Logger.i("Player", "STATE_READY duration=${exo.duration}ms")
@@ -194,11 +210,19 @@ fun PlayerScreen(
                     // Natural auto-advance: oldPosition still holds where the
                     // previous episode ended — record it as complete (the 15s
                     // timer alone would leave it up to 15s short).
+                    // Also captures user-initiated seeks (gesture + seek bar)
+                    // for sync viewing broadcast.
                     override fun onPositionDiscontinuity(
                         oldPosition: Player.PositionInfo,
                         newPosition: Player.PositionInfo,
                         reason: Int
                     ) {
+                        // Sync: broadcast user seek to peers
+                        if (reason == Player.DISCONTINUITY_REASON_SEEK &&
+                            syncClient.active && !syncClient.isApplyingRemote()
+                        ) {
+                            syncClient.sendSeek(newPosition.positionMs / 1000.0)
+                        }
                         if (reason != Player.DISCONTINUITY_REASON_AUTO_TRANSITION) return
                         val prev = episodes.getOrNull(oldPosition.mediaItemIndex) ?: return
                         val pos = oldPosition.positionMs
@@ -255,6 +279,83 @@ fun PlayerScreen(
                 0L
             }
             player.seekTo(idx, startMs)
+        }
+    }
+
+    // ---- Sync viewing: apply a remote-initiated operation ----
+    // Same-video play/pause/seek/sync are applied directly. Cross-video 'play'
+    // is ignored here (PlayerScreen cannot swap the playlist); BrowseScreen
+    // handles navigation if needed in a future iteration.
+    fun handleRemoteSync(msg: SyncMessage) {
+        val vid = syncClient
+        // Only act on messages for the currently loaded file
+        val currentFid = episodes.getOrNull(player.currentMediaItemIndex)?.file?.id
+        when (msg.t) {
+            "state" -> {
+                // On join: if someone is playing the same file, align to them
+                if (msg.fid != null && msg.fid == currentFid && msg.pos != null) {
+                    vid.applyRemote {
+                        if (kotlin.math.abs(player.currentPosition / 1000.0 - msg.pos) > 1.5) {
+                            player.seekTo((msg.pos * 1000).toLong())
+                        }
+                        if (msg.playing == true && !player.playWhenReady) player.play()
+                        if (msg.playing == false && player.playWhenReady) player.pause()
+                    }
+                }
+            }
+            "play" -> {
+                if (msg.fid != null && msg.fid == currentFid) {
+                    vid.applyRemote {
+                        msg.pos?.let {
+                            if (kotlin.math.abs(player.currentPosition / 1000.0 - it) > 1.5) {
+                                player.seekTo((it * 1000).toLong())
+                            }
+                        }
+                        if (!player.playWhenReady) player.play()
+                    }
+                }
+                // Different file: cross-video navigation not supported in-player
+            }
+            "pause" -> {
+                if (msg.pos != null) {
+                    vid.applyRemote {
+                        if (kotlin.math.abs(player.currentPosition / 1000.0 - msg.pos) > 1.5) {
+                            player.seekTo((msg.pos * 1000).toLong())
+                        }
+                        if (player.playWhenReady) player.pause()
+                    }
+                }
+            }
+            "resume" -> {
+                vid.applyRemote {
+                    msg.pos?.let {
+                        if (kotlin.math.abs(player.currentPosition / 1000.0 - it) > 1.5) {
+                            player.seekTo((it * 1000).toLong())
+                        }
+                    }
+                    if (!player.playWhenReady) player.play()
+                }
+            }
+            "seek" -> {
+                if (msg.pos != null) {
+                    vid.applyRemote {
+                        if (kotlin.math.abs(player.currentPosition / 1000.0 - msg.pos) > 1.5) {
+                            player.seekTo((msg.pos * 1000).toLong())
+                        }
+                    }
+                }
+            }
+            "sync" -> {
+                // Heartbeat: correct drift if > 2s
+                if (msg.pos != null) {
+                    val drift = kotlin.math.abs(player.currentPosition / 1000.0 - msg.pos)
+                    if (drift > 2.0) {
+                        vid.applyRemote {
+                            player.seekTo((msg.pos * 1000).toLong())
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -441,6 +542,23 @@ fun PlayerScreen(
                     fileName = ep.file.name,
                     folderName = folderName
                 )
+            }
+        }
+    }
+
+    // ---- Sync viewing: receive remote operations ----
+    DisposableEffect(syncClient) {
+        syncClient.onRemote = { msg -> handleRemoteSync(msg) }
+        onDispose { syncClient.onRemote = null }
+    }
+
+    // ---- Sync viewing: 5s heartbeat to correct drift ----
+    LaunchedEffect(player, syncClient.active) {
+        if (!syncClient.active) return@LaunchedEffect
+        while (true) {
+            delay(5_000)
+            if (syncClient.active) {
+                syncClient.sendSync(player.currentPosition / 1000.0)
             }
         }
     }
@@ -638,6 +756,24 @@ fun PlayerScreen(
                     ) {
                         Icon(Icons.Default.SkipNext, "Next episode", tint = Color.White)
                     }
+                }
+                // Watch-together toggle
+                IconButton(onClick = {
+                    if (syncClient.active) syncClient.leave() else syncClient.join()
+                }) {
+                    Icon(
+                        Icons.Default.Groups,
+                        if (syncClient.active) "Leave watch together" else "Join watch together",
+                        tint = if (syncClient.active) Color(0xFF667EEA) else Color.White
+                    )
+                }
+                if (syncClient.active && syncClient.memberCount > 1) {
+                    Text(
+                        "${syncClient.memberCount}",
+                        color = Color(0xFF667EEA),
+                        style = MaterialTheme.typography.labelSmall,
+                        modifier = Modifier.padding(end = 4.dp)
+                    )
                 }
                 IconButton(onClick = {
                     locked = true

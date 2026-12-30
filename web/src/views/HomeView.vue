@@ -15,6 +15,9 @@
         <router-link to="/shares" class="nav-link">My Shares</router-link>
         <router-link v-if="userStore.isAdmin" to="/admin" class="nav-link">Admin</router-link>
         <router-link to="/settings" class="nav-link">Settings</router-link>
+        <button class="nav-link sync-btn" :class="{ active: syncStore.active }" @click="toggleSync">
+          Watch Together<template v-if="syncStore.active"> ({{ syncStore.memberCount }})</template>
+        </button>
         <span class="user">{{ userStore.username }}</span>
         <button class="btn-logout" @click="handleLogout">Logout</button>
       </div>
@@ -177,6 +180,7 @@
 import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useUserStore } from '../stores/user'
+import { useSyncStore } from '../stores/sync'
 import { getFolder, createFolder, deleteFolder, uploadFile, downloadFile, deleteFile, createShare, getTranscodeConfig, submitTranscode, getTranscodeStatus, deleteTranscode, getPlayHistory, updatePlayHistory,
   submitFolderZip, getFolderZipStatus, getFolderZipUrl, deleteFolderZip } from '../api'
 import FilePreview from '../components/FilePreview.vue'
@@ -186,6 +190,15 @@ import MoveDialog from '../components/MoveDialog.vue'
 const route = useRoute()
 const router = useRouter()
 const userStore = useUserStore()
+const syncStore = useSyncStore()
+
+function toggleSync() {
+  if (syncStore.active) {
+    syncStore.leave()
+  } else {
+    syncStore.join()
+  }
+}
 
 const loading = ref(true)
 const folders = ref<any[]>([])
@@ -920,6 +933,17 @@ onUnmounted(() => {
   color: #667eea;
   text-decoration: none;
   font-size: 0.9rem;
+}
+.sync-btn {
+  background: none;
+  border: 1px solid #667eea;
+  padding: 0.2rem 0.6rem;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.sync-btn.active {
+  background: #667eea;
+  color: #fff;
 }
 .user {
   font-size: 0.9rem;
